@@ -3,6 +3,7 @@ SecOC path sends with a placeholder key. r4p makes the EPS deliver these frames 
 freshness fields have to be right."""
 from opendbc.car import DT_CTRL, structs
 from opendbc.car.secoc import add_mac
+from opendbc.car.toyota import interface as toyota_interface
 from opendbc.car.toyota.interface import CarInterface
 from opendbc.car.toyota.values import CAR
 
@@ -14,12 +15,28 @@ def _ci():
   return CarInterface(CarInterface.get_non_essential_params(CAR.TOYOTA_TUNDRA))
 
 
-def test_params_lateral_only_and_key_required():
+def test_params_lateral_only_and_key_required(monkeypatch):
+  monkeypatch.setattr(toyota_interface, "tundra_key_present", lambda: True)
   CP = CarInterface.get_non_essential_params(CAR.TOYOTA_TUNDRA)
-  assert CP.secOcRequired                      # no key file -> dashcam mode, nothing injected
+  assert CP.secOcRequired
   assert not CP.alphaLongitudinalAvailable     # no openpilot longitudinal toggle
   assert not CP.openpilotLongitudinalControl
-  assert not CP.dashcamOnly                    # non-release branch
+  assert not CP.dashcamOnly                    # key present, non-release branch
+
+
+def test_no_key_means_dashcam_only(monkeypatch):
+  monkeypatch.setattr(toyota_interface, "tundra_key_present", lambda: False)
+  CP = CarInterface.get_non_essential_params(CAR.TOYOTA_TUNDRA)
+  assert CP.dashcamOnly                        # card makes it passive: noOutput safety, no frames sent
+
+
+def test_key_file_detection(tmp_path):
+  missing, short, good = tmp_path / "a", tmp_path / "b", tmp_path / "c"
+  short.write_text("00" * 8 + "\n")
+  good.write_text("00" * 16 + "\n")
+  assert not toyota_interface.tundra_key_present((str(missing),))
+  assert not toyota_interface.tundra_key_present((str(short),))
+  assert toyota_interface.tundra_key_present((str(missing), str(good)))
 
 
 def test_gear_from_tundra_gear_message():

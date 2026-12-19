@@ -1,3 +1,5 @@
+import os
+
 from opendbc.car import Bus, structs, get_safety_config, uds
 from opendbc.car.toyota.carstate import CarState
 from opendbc.car.toyota.carcontroller import CarController
@@ -8,6 +10,24 @@ from opendbc.car.disable_ecu import disable_ecu
 from opendbc.car.interfaces import CarInterfaceBase
 
 SteerControlType = structs.CarParams.SteerControlType
+
+
+# Where openpilot keeps a user's SecOC key: card copies the first into the second param (selfdrive/car/card.py)
+TUNDRA_SECOC_KEY_PATHS = ("/cache/params/SecOCKey", "/data/params/d/SecOCKey")
+
+
+def tundra_key_present(paths=TUNDRA_SECOC_KEY_PATHS) -> bool:
+  """True once the user has written a 32-hex-character key. The Tundra's stock EPS rejects every steering frame
+  openpilot sends, and without a key openpilot is not passive (card gates engagement on the key, not output), so the
+  Tundra stays dashcam-only until the key exists. Write it only after the EPS runs r4p."""
+  for path in paths:
+    try:
+      with open(path) as f:
+        if len(f.readline().strip()) == 32:
+          return True
+    except OSError:
+      pass
+  return False
 
 
 class CarInterface(CarInterfaceBase):
@@ -35,6 +55,8 @@ class CarInterface(CarInterfaceBase):
       ret.secOcRequired = True
       ret.safetyConfigs[0].safetyParam |= ToyotaSafetyFlags.SECOC.value
       ret.dashcamOnly = is_release
+      if candidate == CAR.TOYOTA_TUNDRA and not tundra_key_present():
+        ret.dashcamOnly = True  # passive (noOutput): the camera's own steering frames reach the stock EPS
 
     if ret.flags & ToyotaFlags.ANGLE_CONTROL:
       ret.steerControlType = SteerControlType.angle
