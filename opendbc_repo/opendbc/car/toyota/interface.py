@@ -31,6 +31,14 @@ def tundra_key_present(paths=TUNDRA_SECOC_KEY_PATHS) -> bool:
   return False
 
 
+# sunnypilot: the Tundra steers by angle (LTA) instead of torque (LKA) while this file exists; read once, at startup
+TUNDRA_LTA_PATHS = ("/data/tundra_lta",)
+
+
+def tundra_lta_requested(paths=TUNDRA_LTA_PATHS) -> bool:
+  return any(os.path.exists(path) for path in paths)
+
+
 class CarInterface(CarInterfaceBase):
   CarState = CarState
   CarController = CarController
@@ -58,6 +66,10 @@ class CarInterface(CarInterfaceBase):
       ret.dashcamOnly = is_release
       if candidate == CAR.TOYOTA_TUNDRA and not tundra_key_present():
         ret.dashcamOnly = True  # passive (noOutput): the camera's own steering frames reach the stock EPS
+
+    # sunnypilot: the Tundra's EPS takes the LTA angle and both request bits from STEERING_LTA_2 (0x131)
+    if candidate == CAR.TOYOTA_TUNDRA and tundra_lta_requested():
+      ret.flags |= ToyotaFlags.ANGLE_CONTROL.value
 
     if ret.flags & ToyotaFlags.ANGLE_CONTROL:
       ret.steerControlType = SteerControlType.angle

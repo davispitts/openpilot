@@ -544,5 +544,67 @@ class TestToyotaSecOcTundraSteerRate(TestToyotaSecOcSafety, common.MotorTorqueSt
       self.safety.set_controls_allowed(True)
       self._set_prev_torque(0)
       self.assertEqual(allowed, self._tx(self._torque_cmd_msg(step)), f"{param_sp=} {step=}")
+
+
+class TestToyotaSecOcLtaSafety(TestToyotaSecOcSafety, TestToyotaSafetyAngle):
+  """sunnypilot: a SecOC Toyota steering by angle (the 2022+ Tundra on the r4p EPS patch). Its EPS takes the LTA angle and
+  both request bits from STEERING_LTA_2 (0x131), and only flags and the TORQUE_WIND_DOWN / PERCENTAGE gains from
+  STEERING_LTA (0x191), so the angle checks run on 0x131. The generic angle tests below send 0x131."""
+
+  @property
+  def SAFETY_PARAM(self):
+    return self.EPS_SCALE | ToyotaSafetyFlags.SECOC | ToyotaSafetyFlags.LTA
+
+  def _lta_2_msg(self, req, req2, angle_cmd, b0_bits=0):
+    # B0[1] and B0[2] have no DBC signal; b0_bits ORs raw bits into byte 0
+    addr, dat, bus = self.packer.make_can_msg("STEERING_LTA_2", 0, {"STEER_REQUEST": req, "STEER_REQUEST_2": req2,
+                                                                    "STEER_ANGLE_CMD": angle_cmd})
+    return libsafety_py.make_CANPacket(addr, bus, bytes([dat[0] | b0_bits]) + bytes(dat[1:]))
+
+  def _angle_cmd_msg(self, angle: float, enabled: bool):
+    return self._lta_2_msg(int(enabled), int(enabled), angle)
+
+  def test_angle_meas_initializing(self):
+    # with LTA the STEER_TORQUE_SENSOR quality flag is checked, as on the non-SecOC LTA cars
+    self.assertFalse(self._rx(self._angle_meas_msg(10, steer_angle_initializing=True)))
+    self.assertEqual(0, self.safety.get_angle_meas_max())
+
+  def test_lta_2_steer_cmd(self):
+    """STEERING_LTA_2 (0x131) carries the angle: the request bits must match, and are only allowed with controls"""
+    for controls_allowed in (True, False):
+      for angle in np.arange(-90, 90, 5):
+        self.safety.set_controls_allowed(controls_allowed)
+        self._reset_angle_measurement(angle)
+        self._set_prev_desired_angle(angle)
+        for req, req2 in itertools.product([0, 1], [0, 1]):
+          should_tx = req == req2 and (controls_allowed or not req)
+          self.assertEqual(should_tx, self._tx(self._lta_2_msg(req, req2, angle)), f"{controls_allowed=} {req=} {req2=} {angle=}")
+
+  def test_lta_2_extra_request_bits_blocked(self):
+    # B0[1] puts the EPS in a second LTA submode; the stock camera keeps B0[1] and B0[2] clear, and so must openpilot
+    self.safety.set_controls_allowed(True)
+    self._reset_angle_measurement(10)
+    self._set_prev_desired_angle(10)
+    self.assertTrue(self._tx(self._lta_2_msg(1, 1, 10)))
+    for bits in (0b010, 0b100, 0b110):
+      for req in (0, 1):
+        self.assertFalse(self._tx(self._lta_2_msg(req, req, 10, b0_bits=bits)), f"{bits=} {req=}")
+
+  def test_lta_angle_checked_on_lta_2_only(self):
+    """0x191's angle is not read by this EPS: an LTA frame whose angle jumps is still allowed, while the same jump in 0x131
+    is blocked by the angle rate limit"""
+    self.safety.set_controls_allowed(True)
+    self._reset_angle_measurement(0)
+    self._set_prev_desired_angle(0)
+    self.assertTrue(self._tx(self._lta_msg(1, 1, 30, 100)))
+    self.assertFalse(self._tx(self._lta_2_msg(1, 1, 30)))
+    self.assertTrue(self._tx(self._lta_2_msg(1, 1, 0)))
+
+  def test_lka_actuation_blocked(self):
+    for controls_allowed, steer_req, torque in itertools.product([True, False], [0, 1], [-1500, -1, 0, 1, 1500]):
+      self.safety.set_controls_allowed(controls_allowed)
+      self.assertEqual(not steer_req and torque == 0, self._tx(self._torque_cmd_msg(torque, steer_req)))
+
+
 if __name__ == "__main__":
   unittest.main()

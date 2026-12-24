@@ -33,9 +33,13 @@ def create_lta_steer_command(packer, steer_control_type, steer_angle, steer_req,
   return packer.make_can_msg("STEERING_LTA", 0, values)
 
 
-def create_lta_steer_command_2(packer, frame):
+def create_lta_steer_command_2(packer, frame, steer_angle=0., steer_req=False):
+  # sunnypilot: SecOC EPS (2022+ Tundra) take the LTA angle and both request bits from this message, not STEERING_LTA
   values = {
     "COUNTER": frame + 128,
+    "STEER_ANGLE_CMD": steer_angle,
+    "STEER_REQUEST": steer_req,
+    "STEER_REQUEST_2": steer_req,
   }
   return packer.make_can_msg("STEERING_LTA_2", 0, values)
 

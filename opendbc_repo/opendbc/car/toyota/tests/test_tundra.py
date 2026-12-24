@@ -5,7 +5,7 @@ from opendbc.car import DT_CTRL, structs
 from opendbc.car.secoc import add_mac
 from opendbc.car.toyota import interface as toyota_interface
 from opendbc.car.toyota.interface import CarInterface
-from opendbc.car.toyota.values import CAR, CarControllerParams
+from opendbc.car.toyota.values import CAR, CarControllerParams, ToyotaFlags, ToyotaSafetyFlags
 from opendbc.sunnypilot.car.toyota.values import ToyotaSafetyFlagsSP
 
 PLACEHOLDER_KEY = bytes(16)
@@ -148,3 +148,160 @@ def test_tundra_carcontroller_frames_pass_its_panda_safety():
   assert len(sent) == len(asks)
   assert steps.max() == 40, steps.max()
   assert max(abs(s) for s in sent) > 1000
+
+
+# LTA (angle) steering, opt-in with the file /data/tundra_lta. The Tundra EPS takes the LTA angle and both request bits from
+# STEERING_LTA_2 (0x131), and only flags and the TORQUE_WIND_DOWN / PERCENTAGE gains from STEERING_LTA (0x191).
+def _lta_params(monkeypatch, on=True):
+  monkeypatch.setattr(toyota_interface, "tundra_key_present", lambda: True)
+  monkeypatch.setattr(toyota_interface, "tundra_lta_requested", lambda: on)
+  CP = CarInterface.get_non_essential_params(CAR.TOYOTA_TUNDRA)
+  CP_SP = CarInterface.get_non_essential_params_sp(CP, CAR.TOYOTA_TUNDRA)
+  return CP, CP_SP
+
+
+def test_lta_file_switches_tundra_to_angle_control(monkeypatch):
+  CP, _ = _lta_params(monkeypatch, on=True)
+  assert CP.steerControlType == structs.CarParams.SteerControlType.angle
+  assert CP.flags & ToyotaFlags.ANGLE_CONTROL
+  assert CP.safetyConfigs[0].safetyParam & ToyotaSafetyFlags.LTA
+  assert CP.safetyConfigs[0].safetyParam & ToyotaSafetyFlags.SECOC
+
+
+def test_no_lta_file_keeps_torque(monkeypatch):
+  CP, _ = _lta_params(monkeypatch, on=False)
+  assert CP.steerControlType == structs.CarParams.SteerControlType.torque
+  assert not CP.flags & ToyotaFlags.ANGLE_CONTROL
+  assert not CP.safetyConfigs[0].safetyParam & ToyotaSafetyFlags.LTA
+
+
+def test_lta_file_detection(tmp_path):
+  f = tmp_path / "tundra_lta"
+  assert not toyota_interface.tundra_lta_requested((str(f),))
+  f.write_text("")
+  assert toyota_interface.tundra_lta_requested((str(f),))
+
+
+def test_lta_file_only_switches_the_tundra(monkeypatch):
+  monkeypatch.setattr(toyota_interface, "tundra_lta_requested", lambda: True)
+  for car in OTHER_TORQUE_TOYOTAS:
+    CP = CarInterface.get_non_essential_params(car)
+    assert CP.steerControlType == structs.CarParams.SteerControlType.torque, car
+
+
+def _decode_lta_2(d):
+  return {"req2": d[0] & 1, "b0_1": (d[0] >> 1) & 1, "b0_2": (d[0] >> 2) & 1, "req": (d[0] >> 3) & 1,
+          "counter": d[1] & 0x3F, "angle": int.from_bytes(d[2:4], "big", signed=True)}
+
+
+def _angle_msgs(packer, meas, driver=0):
+  """The wheel at meas degrees on both angle sensors: STEER_TORQUE_SENSOR (0.0573 deg) and STEER_ANGLE_SENSOR, whose
+  1.5 deg STEER_ANGLE plus 0.1 deg STEER_FRACTION is what carstate reads until its angle offset is learned."""
+  coarse = 1.5 * round(meas / 1.5)
+  frac = min(max(round(meas - coarse, 1), -0.7), 0.7)
+  return [packer.make_can_msg("STEER_TORQUE_SENSOR", 0, {"STEER_ANGLE": meas, "STEER_ANGLE_INITIALIZING": 0,
+                                                          "STEER_TORQUE_DRIVER": driver}),
+          packer.make_can_msg("STEER_ANGLE_SENSOR", 0, {"STEER_ANGLE": coarse, "STEER_FRACTION": frac})]
+
+
+def test_tundra_lta_frames_pass_its_panda_safety(monkeypatch):
+  """Angle steps, holds past the 94.9 deg cap, and sweeps through the real Tundra carcontroller in LTA mode, with the
+  wheel following the command: every frame passes the panda safety with the SecOC and LTA flags; 0x131 carries the same
+  angle as 0x191 with both request bits set and B0[1], B0[2] clear; its counter steps by one; the angle stays within
+  94.9461 deg (1657 counts), under the EPS's 100.0 deg fault line."""
+  import numpy as np
+  from opendbc.safety.tests.libsafety import libsafety_py
+
+  CP, CP_SP = _lta_params(monkeypatch)
+  CI = CarInterface(CP, CP_SP)
+  CI.CC.secoc_key = PLACEHOLDER_KEY
+  packer = CI.CC.packer
+  safety = libsafety_py.libsafety
+  safety.set_current_safety_param_sp(CP_SP.safetyParam)
+  cfg = CP.safetyConfigs[-1]
+  assert safety.set_safety_hooks(cfg.safetyModel.raw, cfg.safetyParam) == 0
+  safety.init_tests()
+
+  # at 20 km/h the angle rate limit is ~0.3 deg per LTA frame (50 Hz), so reaching the cap from zero takes ~6.5 s
+  holds = [(20., 100), (-20., 150), (120., 800), (-120., 1500), (0., 700)]
+  targets = np.concatenate([np.zeros(50)] + [np.full(n, a) for a, n in holds] + [60 * np.sin(np.arange(600) * 0.02)])
+  v_kph, meas, t = 20., 0., 0
+  lta, lta2 = [], []
+  CC_SP = structs.CarControlSP()
+  for i, target in enumerate(targets):
+    safety.set_timer(i * 10_000)
+    active = i >= 25                                   # a quarter second inactive first: the angle must follow the wheel
+    safety.set_controls_allowed(active)
+    msgs = _angle_msgs(packer, meas) + [packer.make_can_msg("WHEEL_SPEEDS", 0, {f"WHEEL_SPEED_{w}": v_kph
+                                                                                  for w in ("FL", "FR", "RL", "RR")})]
+    for addr, dat, bus in msgs:
+      assert safety.safety_rx_hook(libsafety_py.make_CANPacket(addr, bus, dat)), (i, hex(addr))
+    CI.update([(t, msgs)])
+    CI.CS.secoc_synchronization = dict(SYNC)
+    CC = structs.CarControl(enabled=active, latActive=active)
+    CC.actuators.steeringAngleDeg = float(target)
+    _, sends = CI.apply(CC.as_reader(), CC_SP, t)
+    for a, d, b in sends:
+      assert safety.safety_tx_hook(libsafety_py.make_CANPacket(a, b % 4, d)), (i, hex(a), d.hex())
+      if a == 0x191:
+        lta.append((active, int.from_bytes(d[1:3], "big", signed=True), d[0] & 1))
+      elif a == 0x131:
+        lta2.append((active, _decode_lta_2(d)))
+    if lta2 and lta2[-1][0]:
+      meas = lta2[-1][1]["angle"] * 0.0573            # the wheel follows the last angle command
+    t += int(DT_CTRL * 1e9)
+
+  assert len(lta2) == len(lta) == len(targets) // 2
+  for (act, ang, req), (act2, f) in zip(lta, lta2, strict=True):
+    assert f["angle"] == ang and f["req"] == f["req2"] == req == int(act2)
+    assert f["b0_1"] == f["b0_2"] == 0
+  steps = np.diff([f["counter"] for _, f in lta2]) % 64
+  assert set(steps) == {1}
+  assert max(abs(f["angle"]) for _, f in lta2) == 1657
+  assert min(f["angle"] for _, f in lta2) == -1657
+
+
+def test_tundra_lta_driver_override_frames_pass_its_panda_safety(monkeypatch):
+  """The driver turns the wheel hard (driver torque over openpilot's 500 override limit) while openpilot is engaged in
+  LTA mode: openpilot drops both request bits, and every frame it sends still passes the panda safety, whose inactive
+  check wants the angle at the measured wheel angle."""
+  import numpy as np
+  from opendbc.safety.tests.libsafety import libsafety_py
+
+  CP, CP_SP = _lta_params(monkeypatch)
+  CI = CarInterface(CP, CP_SP)
+  CI.CC.secoc_key = PLACEHOLDER_KEY
+  packer = CI.CC.packer
+  safety = libsafety_py.libsafety
+  safety.set_current_safety_param_sp(CP_SP.safetyParam)
+  cfg = CP.safetyConfigs[-1]
+  assert safety.set_safety_hooks(cfg.safetyModel.raw, cfg.safetyParam) == 0
+  safety.init_tests()
+  safety.set_controls_allowed(True)
+
+  meas, t, released = 0., 0, 0
+  CC_SP = structs.CarControlSP()
+  for i in range(900):
+    safety.set_timer(i * 10_000)
+    override = 200 <= i < 600
+    driver = 800 if override else 0
+    if override:
+      meas = min(meas + 0.5, 60.)                     # the driver winds the wheel 50 deg/s, faster than openpilot may
+    msgs = _angle_msgs(packer, meas, driver) + [packer.make_can_msg("WHEEL_SPEEDS", 0, {f"WHEEL_SPEED_{w}": 30.
+                                                                                          for w in ("FL", "FR", "RL", "RR")})]
+    for addr, dat, bus in msgs:
+      assert safety.safety_rx_hook(libsafety_py.make_CANPacket(addr, bus, dat)), (i, hex(addr))
+    CI.update([(t, msgs)])
+    CI.CS.secoc_synchronization = dict(SYNC)
+    CC = structs.CarControl(enabled=True, latActive=True)
+    CC.actuators.steeringAngleDeg = 0.                # openpilot keeps asking for straight ahead
+    _, sends = CI.apply(CC.as_reader(), CC_SP, t)
+    for a, d, b in sends:
+      assert safety.safety_tx_hook(libsafety_py.make_CANPacket(a, b % 4, d)), (i, hex(a), d.hex(), meas)
+      if a == 0x131 and override and not _decode_lta_2(d)["req"]:
+        released += 1
+    lta2 = [d for a, d, _ in sends if a == 0x131]
+    if i >= 600 and lta2:
+      meas = _decode_lta_2(lta2[-1])["angle"] * 0.0573   # after the override the wheel follows openpilot again
+    t += int(DT_CTRL * 1e9)
+  assert released > 150                                 # the request bits stay off through the override

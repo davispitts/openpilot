@@ -51,8 +51,8 @@
   {.msg = {{0x1D2, 0, 8, 33U, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},                           \
   {.msg = {{0x224, 0, 8, 40U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
 
-#define TOYOTA_SECOC_RX_CHECKS                                                                                                             \
-  TOYOTA_COMMON_RX_CHECKS(false)                                                                                                           \
+#define TOYOTA_SECOC_RX_CHECKS(lta)                                                                                                        \
+  TOYOTA_COMMON_RX_CHECKS(lta)                                                                                                             \
   {.msg = {{0x176, 0, 8, 32U, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},                           \
   {.msg = {{0x116, 0, 8, 42U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
   {.msg = {{0x101, 0, 8, 50U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
@@ -327,9 +327,16 @@ static bool toyota_tx_hook(const CANPacket_t *msg) {
         tx = false;
       }
     } else {
-      // check angle rate limits and inactive angle
-      if (steer_angle_cmd_checks(lta_angle, steer_control_enabled, TOYOTA_ANGLE_STEERING_LIMITS)) {
-        tx = false;
+      if (!safety_setup.toyota_secoc) {
+        // check angle rate limits and inactive angle
+        if (steer_angle_cmd_checks(lta_angle, steer_control_enabled, TOYOTA_ANGLE_STEERING_LIMITS)) {
+          tx = false;
+        }
+      } else {
+        // sunnypilot: SecOC EPS take the angle from STEERING_LTA_2, checked there; here only no request without controls
+        if (steer_control_enabled && !(safety.controls_allowed || safety.controls_allowed_lateral)) {
+          tx = false;
+        }
       }
 
       if (lta_request != lta_request2) {
@@ -359,15 +366,30 @@ static bool toyota_tx_hook(const CANPacket_t *msg) {
 
   // STEERING_LTA_2 angle steering check (SecOC)
   if (safety_setup.toyota_secoc && msg_matches(msg, 0x131U, 0U)) {
-    // SecOC cars block any form of LTA actuation for now
     bool lta_request = GET_BIT(msg, 3U);  // STEERING_LTA_2.STEER_REQUEST
     bool lta_request2 = GET_BIT(msg, 0U);  // STEERING_LTA_2.STEER_REQUEST_2
-    uint8_t lta_angle_msb = msg->data[2];  // STEERING_LTA_2.STEER_ANGLE_CMD (MSB)
-    uint8_t lta_angle_lsb = msg->data[3];  // STEERING_LTA_2.STEER_ANGLE_CMD (LSB)
+    int lta_angle = to_signed(GET_BYTES_BE(msg, 2, 2), 16);  // STEERING_LTA_2.STEER_ANGLE_CMD
+    bool steer_control_enabled = lta_request || lta_request2;
 
-    bool actuation = lta_request || lta_request2 || (lta_angle_msb != 0U) || (lta_angle_lsb != 0U);
-    if (actuation) {
-      tx = false;
+    if (!safety_setup.toyota_lta) {
+      // using torque (LKA), block any form of LTA actuation
+      if (steer_control_enabled || (lta_angle != 0)) {
+        tx = false;
+      }
+    } else {
+      // sunnypilot: the 2022+ Tundra EPS steers by this angle; check angle rate limits and inactive angle
+      if (steer_angle_cmd_checks(lta_angle, steer_control_enabled, TOYOTA_ANGLE_STEERING_LIMITS)) {
+        tx = false;
+      }
+
+      if (lta_request != lta_request2) {
+        tx = false;
+      }
+
+      // B0[1] selects a second EPS LTA submode and B0[2] is unused; the stock camera keeps both clear
+      if (GET_BIT(msg, 1U) || GET_BIT(msg, 2U)) {
+        tx = false;
+      }
     }
   }
 
@@ -499,11 +521,20 @@ static safety_config toyota_init(uint16_t param) {
 
   if (safety_setup.toyota_secoc) {
     static const RxCheck toyota_secoc_rx_checks[] = {
-      TOYOTA_SECOC_RX_CHECKS
+      TOYOTA_SECOC_RX_CHECKS(false)
+      TOYOTA_PCM_CRUISE_2_ADDR_CHECK
+    };
+    // sunnypilot: SecOC steering by angle checks the angle measurement's quality flag, as the other LTA cars do
+    static const RxCheck toyota_secoc_lta_rx_checks[] = {
+      TOYOTA_SECOC_RX_CHECKS(true)
       TOYOTA_PCM_CRUISE_2_ADDR_CHECK
     };
 
-    SET_RX_CHECKS(toyota_secoc_rx_checks, ret);
+    if (safety_setup.toyota_lta) {
+      SET_RX_CHECKS(toyota_secoc_lta_rx_checks, ret);
+    } else {
+      SET_RX_CHECKS(toyota_secoc_rx_checks, ret);
+    }
   } else if (safety_setup.toyota_lta) {
     // Check the quality flag for angle measurement when using LTA, since it's not set on TSS-P cars
     static const RxCheck toyota_lta_rx_checks[] = {

@@ -133,10 +133,14 @@ class CarController(CarControllerBase, GasInterceptorCarController):
         # EPS uses the torque sensor angle to control with, offset to compensate
         apply_angle = actuators.steeringAngleDeg + CS.out.steeringAngleOffsetDeg
 
+        # sunnypilot: on SecOC (2022+ Tundra) the angle follows the wheel whenever the request bits are off, a driver
+        # override included, as the panda's inactive-angle check requires
+        angle_active = lat_active if self.CP.flags & ToyotaFlags.SECOC.value else CC.latActive
+
         # Angular rate limit based on speed
         self.last_angle = apply_std_steer_angle_limits(apply_angle, self.last_angle, CS.out.vEgoRaw,
                                                        CS.out.steeringAngleDeg + CS.out.steeringAngleOffsetDeg,
-                                                       CC.latActive, self.params.ANGLE_LIMITS)
+                                                       angle_active, self.params.ANGLE_LIMITS)
 
     self.last_torque = apply_torque
 
@@ -168,7 +172,7 @@ class CarController(CarControllerBase, GasInterceptorCarController):
                                                           lta_active, self.frame // 2, torque_wind_down))
 
       if self.CP.flags & ToyotaFlags.SECOC.value:
-        lta_steer_2 = toyotacan.create_lta_steer_command_2(self.packer, self.frame // 2)
+        lta_steer_2 = toyotacan.create_lta_steer_command_2(self.packer, self.frame // 2, self.last_angle, lta_active)
         lta_steer_2 = add_mac(self.secoc_key,
                               int(CS.secoc_synchronization['TRIP_CNT']),
                               int(CS.secoc_synchronization['RESET_CNT']),
