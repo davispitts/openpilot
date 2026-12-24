@@ -551,8 +551,12 @@ class TestToyotaSecOcLtaSafety(TestToyotaSecOcSafety, TestToyotaSafetyAngle):
   both request bits from STEERING_LTA_2 (0x131), and only flags and the TORQUE_WIND_DOWN / PERCENTAGE gains from
   STEERING_LTA (0x191), so the angle checks run on 0x131. The generic angle tests below send 0x131."""
 
-  SAFETY_PARAM_SP = ToyotaSafetyFlagsSP.TUNDRA_LTA_TORQUE
-  MAX_MEAS_TORQUE = 2250  # the Tundra's LTA wind-down gate on the EPS torque reading (stock Toyota: 1500)
+  SAFETY_PARAM_SP = ToyotaSafetyFlagsSP.TUNDRA_LTA_TORQUE | ToyotaSafetyFlagsSP.TUNDRA_LTA_RATE
+  MAX_MEAS_TORQUE = 3000  # the Tundra's LTA wind-down gate on the EPS torque reading (stock Toyota: 1500)
+  # the Tundra's LTA angle rates (stock Toyota: [5, 25, 25], up [0.3, 0.15, 0.15], down [0.36, 0.26, 0.26])
+  ANGLE_RATE_BP = [13.5, 22., 38.5]
+  ANGLE_RATE_UP = [1.6, 0.59, 0.17]
+  ANGLE_RATE_DOWN = [1.6, 0.59, 0.26]
 
   @property
   def SAFETY_PARAM(self):
@@ -560,7 +564,8 @@ class TestToyotaSecOcLtaSafety(TestToyotaSecOcSafety, TestToyotaSafetyAngle):
 
   def test_lta_torque_gate_needs_the_flag(self):
     # without ToyotaSafetyFlagsSP.TUNDRA_LTA_TORQUE the gate stays at the stock 1500
-    for param_sp, eps_torque, allowed in ((self.SAFETY_PARAM_SP, 2200, True), (self.SAFETY_PARAM_SP, 2300, False),
+    for param_sp, eps_torque, allowed in ((self.SAFETY_PARAM_SP, 2950, True), (self.SAFETY_PARAM_SP, 3050, False),
+                                          (ToyotaSafetyFlagsSP.TUNDRA_LTA_RATE, 1400, True), (ToyotaSafetyFlagsSP.TUNDRA_LTA_RATE, 1600, False),
                                           (ToyotaSafetyFlagsSP.DEFAULT, 1400, True), (ToyotaSafetyFlagsSP.DEFAULT, 1600, False)):
       self.safety.set_current_safety_param_sp(param_sp)
       self.safety.set_safety_hooks(self.SAFETY_MODEL, self.SAFETY_PARAM)
@@ -569,6 +574,20 @@ class TestToyotaSecOcLtaSafety(TestToyotaSecOcSafety, TestToyotaSafetyAngle):
         self._rx(self._torque_meas_msg(eps_torque, 0))
       self.assertEqual(allowed, self._tx(self._lta_msg(1, 1, 0, 100)), f"{param_sp=} {eps_torque=}")
       self.assertTrue(self._tx(self._lta_msg(1, 1, 0, 0)))
+
+  def test_lta_rate_needs_the_flag(self):
+    # at 10 m/s the Tundra may move the angle 1.6 deg per frame; without ToyotaSafetyFlagsSP.TUNDRA_LTA_RATE the stock
+    # rate (about 0.26 deg there) stays, whatever the torque flag
+    for param_sp, step, allowed in ((self.SAFETY_PARAM_SP, 1.55, True), (self.SAFETY_PARAM_SP, 1.75, False),
+                                    (ToyotaSafetyFlagsSP.TUNDRA_LTA_TORQUE, 0.25, True), (ToyotaSafetyFlagsSP.TUNDRA_LTA_TORQUE, 1.0, False),
+                                    (ToyotaSafetyFlagsSP.DEFAULT, 1.0, False)):
+      self.safety.set_current_safety_param_sp(param_sp)
+      self.safety.set_safety_hooks(self.SAFETY_MODEL, self.SAFETY_PARAM)
+      self.safety.set_controls_allowed(True)
+      self._reset_speed_measurement(10.)
+      self._reset_angle_measurement(20.)
+      self._set_prev_desired_angle(20.)
+      self.assertEqual(allowed, self._tx(self._angle_cmd_msg(20. + step, True)), f"{param_sp=} {step=}")
 
   def _lta_2_msg(self, req, req2, angle_cmd, b0_bits=0):
     # B0[1] and B0[2] have no DBC signal; b0_bits ORs raw bits into byte 0

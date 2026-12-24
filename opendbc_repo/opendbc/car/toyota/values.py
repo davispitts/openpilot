@@ -14,6 +14,18 @@ Ecu = CarParams.Ecu
 MIN_ACC_SPEED = 19. * CV.MPH_TO_MS
 PEDAL_TRANSITION = 10. * CV.MPH_TO_MS
 
+# sunnypilot: the 2022+ Tundra's LTA angle rates, in degrees per LTA frame (50 Hz). Up to 13.5 m/s: 1.6 (80 deg/s of
+# wheel), under its EPS's 100 deg/s hands-off steering-rate limit and its 2.87 deg per-frame step limit. Above that the
+# wind-up rate follows tangents of the ISO 5.0 m/s^3 lateral jerk curve for its 3.70 m wheelbase and 17.0 steer ratio
+# (4.82 at worst up to 45 m/s), and the unwind rate eases to stock's 0.26. Neither is ever below stock. Three breakpoints,
+# as the panda's lookup tables hold three; the panda allows the same via ToyotaSafetyFlagsSP.TUNDRA_LTA_RATE.
+TUNDRA_LTA_ANGLE_LIMITS = AngleSteeringLimits(
+  94.9461,  # deg, as stock
+  ([13.5, 22.0, 38.5], [1.6, 0.59, 0.17]),
+  ([13.5, 22.0, 38.5], [1.6, 0.59, 0.26]),
+)
+TUNDRA_LTA_MAX_STEER_RATE = 90.  # deg/s: hold the LTA angle while the wheel already turns this fast toward it
+
 
 class CarControllerParams:
   STEER_STEP = 1
@@ -43,8 +55,12 @@ class CarControllerParams:
     self.ACCEL_MIN = -3.5  # m/s2
 
     # LTA: TORQUE_WIND_DOWN goes to 0 once the EPS torque reading (steeringTorqueEps) reaches this. sunnypilot: the
-    # Tundra uses 2250 (its LKA cap stays STEER_MAX); the panda allows it via ToyotaSafetyFlagsSP.TUNDRA_LTA_TORQUE.
-    self.LTA_MAX_EPS_TORQUE = 2250 if CP.carFingerprint == CAR.TOYOTA_TUNDRA else self.STEER_MAX
+    # Tundra uses 3000, above what its EPS reads at its own LTA torque clamp, so that clamp is the limit (its LKA cap
+    # stays STEER_MAX); the panda allows it via ToyotaSafetyFlagsSP.TUNDRA_LTA_TORQUE.
+    self.LTA_MAX_EPS_TORQUE = 3000 if CP.carFingerprint == CAR.TOYOTA_TUNDRA else self.STEER_MAX
+    if CP.carFingerprint == CAR.TOYOTA_TUNDRA:
+      self.ANGLE_LIMITS = TUNDRA_LTA_ANGLE_LIMITS
+    self.LTA_MAX_STEER_RATE = TUNDRA_LTA_MAX_STEER_RATE if CP.carFingerprint == CAR.TOYOTA_TUNDRA else float('inf')
 
     if CP.lateralTuning.which() == 'torque' and CP.carFingerprint == CAR.TOYOTA_TUNDRA:
       # sunnypilot: the Tundra EPS takes up to 50 counts per STEERING_LKA message (above |360|) before it faults;

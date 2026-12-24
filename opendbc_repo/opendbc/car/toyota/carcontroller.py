@@ -138,9 +138,16 @@ class CarController(CarControllerBase, GasInterceptorCarController):
         angle_active = lat_active if self.CP.flags & ToyotaFlags.SECOC.value else CC.latActive
 
         # Angular rate limit based on speed
+        prev_angle = self.last_angle
         self.last_angle = apply_std_steer_angle_limits(apply_angle, self.last_angle, CS.out.vEgoRaw,
                                                        CS.out.steeringAngleDeg + CS.out.steeringAngleOffsetDeg,
                                                        angle_active, self.params.ANGLE_LIMITS)
+
+        # sunnypilot: the Tundra EPS faults when the wheel turns past 100 deg/s hands-off; while it already turns this
+        # fast toward the command, hold the angle rather than push it further
+        if angle_active and abs(CS.out.steeringRateDeg) >= self.params.LTA_MAX_STEER_RATE and \
+           (self.last_angle - prev_angle) * CS.out.steeringRateDeg > 0:
+          self.last_angle = prev_angle
 
     self.last_torque = apply_torque
 

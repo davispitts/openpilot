@@ -170,7 +170,8 @@ class CarInterface(CarInterfaceBase):
     # Tundra: LKA torque ramps 40 per frame both ways (CarControllerParams), so the panda must allow it
     if candidate == CAR.TOYOTA_TUNDRA:
       ret.safetyParam |= ToyotaSafetyFlagsSP.TUNDRA_STEER_RATE
-      ret.safetyParam |= ToyotaSafetyFlagsSP.TUNDRA_LTA_TORQUE  # and its LTA wind-down gate at 2250
+      ret.safetyParam |= ToyotaSafetyFlagsSP.TUNDRA_LTA_TORQUE  # and its LTA wind-down gate at 3000
+      ret.safetyParam |= ToyotaSafetyFlagsSP.TUNDRA_LTA_RATE  # and its faster LTA angle rates
 
     # Detect smartDSU, which intercepts ACC_CMD from the DSU (or radar) allowing openpilot to send it
     # 0x2AA is sent by a similar device which intercepts the radar instead of DSU on NO_DSU_CARs

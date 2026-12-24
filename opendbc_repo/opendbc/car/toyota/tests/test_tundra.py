@@ -5,7 +5,7 @@ from opendbc.car import DT_CTRL, structs
 from opendbc.car.secoc import add_mac
 from opendbc.car.toyota import interface as toyota_interface
 from opendbc.car.toyota.interface import CarInterface
-from opendbc.car.toyota.values import CAR, CarControllerParams, ToyotaFlags, ToyotaSafetyFlags
+from opendbc.car.toyota.values import CAR, CarControllerParams, ToyotaFlags, ToyotaSafetyFlags, TUNDRA_LTA_ANGLE_LIMITS
 from opendbc.sunnypilot.car.toyota.values import ToyotaSafetyFlagsSP
 
 PLACEHOLDER_KEY = bytes(16)
@@ -194,14 +194,15 @@ def _decode_lta_2(d):
           "counter": d[1] & 0x3F, "angle": int.from_bytes(d[2:4], "big", signed=True)}
 
 
-def _angle_msgs(packer, meas, driver=0):
+def _angle_msgs(packer, meas, driver=0, rate=0.):
   """The wheel at meas degrees on both angle sensors: STEER_TORQUE_SENSOR (0.0573 deg) and STEER_ANGLE_SENSOR, whose
-  1.5 deg STEER_ANGLE plus 0.1 deg STEER_FRACTION is what carstate reads until its angle offset is learned."""
+  1.5 deg STEER_ANGLE plus 0.1 deg STEER_FRACTION is what carstate reads until its angle offset is learned, turning at
+  rate deg/s (STEER_ANGLE_SENSOR STEER_RATE, carstate's steeringRateDeg)."""
   coarse = 1.5 * round(meas / 1.5)
   frac = min(max(round(meas - coarse, 1), -0.7), 0.7)
   return [packer.make_can_msg("STEER_TORQUE_SENSOR", 0, {"STEER_ANGLE": meas, "STEER_ANGLE_INITIALIZING": 0,
                                                           "STEER_TORQUE_DRIVER": driver}),
-          packer.make_can_msg("STEER_ANGLE_SENSOR", 0, {"STEER_ANGLE": coarse, "STEER_FRACTION": frac})]
+          packer.make_can_msg("STEER_ANGLE_SENSOR", 0, {"STEER_ANGLE": coarse, "STEER_FRACTION": frac, "STEER_RATE": rate})]
 
 
 def test_tundra_lta_frames_pass_its_panda_safety(monkeypatch):
@@ -222,7 +223,7 @@ def test_tundra_lta_frames_pass_its_panda_safety(monkeypatch):
   assert safety.set_safety_hooks(cfg.safetyModel.raw, cfg.safetyParam) == 0
   safety.init_tests()
 
-  # at 20 km/h the angle rate limit is ~0.3 deg per LTA frame (50 Hz), so reaching the cap from zero takes ~6.5 s
+  # at 20 km/h the Tundra's angle rate limit is 1.6 deg per LTA frame (50 Hz), so reaching the cap from zero takes ~1.2 s
   holds = [(20., 100), (-20., 150), (120., 800), (-120., 1500), (0., 700)]
   targets = np.concatenate([np.zeros(50)] + [np.full(n, a) for a, n in holds] + [60 * np.sin(np.arange(600) * 0.02)])
   v_kph, meas, t = 20., 0., 0
@@ -308,10 +309,11 @@ def test_tundra_lta_driver_override_frames_pass_its_panda_safety(monkeypatch):
 
 
 # The LTA torque gate: openpilot sets TORQUE_WIND_DOWN to 0 once the EPS's torque reading (steeringTorqueEps) reaches it,
-# and the panda enforces the same number. Stock Toyota is STEER_MAX (1500); the Tundra uses 2250 (Davis 2026-12-23).
-def test_tundra_lta_gate_is_2250_others_1500(monkeypatch):
+# and the panda enforces the same number. Stock Toyota is STEER_MAX (1500). The Tundra uses 3000, above what its EPS
+# reads at its own LTA clamp, so the EPS's clamp is the limit (Davis 2026-12-23: "max me out on torque").
+def test_tundra_lta_gate_is_3000_others_1500(monkeypatch):
   CP, _ = _lta_params(monkeypatch)
-  assert CarControllerParams(CP).LTA_MAX_EPS_TORQUE == 2250
+  assert CarControllerParams(CP).LTA_MAX_EPS_TORQUE == 3000
   assert CarControllerParams(CP).STEER_MAX == 1500             # the LKA cap stays: the EPS faults past 1500 counts
   for car in OTHER_TORQUE_TOYOTAS:
     params = CarControllerParams(CarInterface.get_non_essential_params(car))
@@ -325,8 +327,8 @@ def test_only_tundra_sets_lta_torque_safety_flag():
     assert bool(CP_SP.safetyParam & ToyotaSafetyFlagsSP.TUNDRA_LTA_TORQUE) == (car == CAR.TOYOTA_TUNDRA), car
 
 
-def test_tundra_lta_wind_down_gate_at_2250(monkeypatch):
-  """Steady EPS torque readings through the real carcontroller in LTA mode: TORQUE_WIND_DOWN stays 100 below 2250 and
+def test_tundra_lta_wind_down_gate_at_3000(monkeypatch):
+  """Steady EPS torque readings through the real carcontroller in LTA mode: TORQUE_WIND_DOWN stays 100 below 3000 and
   drops to 0 above it, and every frame passes the panda safety with the Tundra's flags."""
   from opendbc.car.toyota.values import EPS_SCALE
   from opendbc.safety.tests.libsafety import libsafety_py
@@ -345,7 +347,7 @@ def test_tundra_lta_wind_down_gate_at_2250(monkeypatch):
 
   twd, t, i = {}, 0, 0
   CC_SP = structs.CarControlSP()
-  for level in (1000., 2000., 2200., 2300., 2600., 1400.):
+  for level in (1000., 2500., 2900., 3100., 3400., 1400.):
     for _ in range(40):
       safety.set_timer(i * 10_000)
       msgs = [packer.make_can_msg("STEER_TORQUE_SENSOR", 0, {"STEER_ANGLE": 0., "STEER_ANGLE_INITIALIZING": 0,
@@ -364,4 +366,87 @@ def test_tundra_lta_wind_down_gate_at_2250(monkeypatch):
           twd.setdefault(level, set()).add(d[5])
       t += int(DT_CTRL * 1e9)
       i += 1
-  assert twd == {1000.: {100}, 2000.: {100}, 2200.: {100}, 2300.: {0}, 2600.: {0}, 1400.: {100}}, twd
+  assert twd == {1000.: {100}, 2500.: {100}, 2900.: {100}, 3100.: {0}, 3400.: {0}, 1400.: {100}}, twd
+
+
+# The Tundra's LTA angle rates (Davis 2026-12-23: "a realistic amount of wheel speed ... on the higher end of the scale").
+# Its EPS faults when the wheel turns faster than 100 deg/s hands-off (STEER_ANGLE_SENSOR STEER_RATE) or the angle moves
+# more than 2.87 deg in one 0x131 frame; ISO 11270 lateral jerk is 5.0 m/s^3.
+def test_tundra_lta_angle_limits_others_stock(monkeypatch):
+  CP, _ = _lta_params(monkeypatch)
+  assert CarControllerParams(CP).ANGLE_LIMITS == TUNDRA_LTA_ANGLE_LIMITS
+  for car in OTHER_TORQUE_TOYOTAS:
+    assert CarControllerParams(CarInterface.get_non_essential_params(car)).ANGLE_LIMITS == CarControllerParams.ANGLE_LIMITS, car
+
+
+def test_tundra_lta_rate_table():
+  """Per LTA frame (50 Hz), at every 0.01 m/s from 0 to 45 m/s: at most 1.6 deg (80 deg/s of wheel); never below the stock
+  Toyota rates; and the wind-up rate keeps lateral jerk at or under 5.0 m/s^3 with the Tundra's wheelbase and steer ratio.
+  The unwind rate is the same up to 22 m/s, then eases to stock's 0.26 by 38.5 m/s."""
+  import math
+  import numpy as np
+  stock = CarControllerParams.ANGLE_LIMITS
+  CP = CarInterface.get_non_essential_params(CAR.TOYOTA_TUNDRA)
+  for v in np.arange(0., 45.005, 0.01):
+    up = np.interp(v, *TUNDRA_LTA_ANGLE_LIMITS.ANGLE_RATE_LIMIT_UP)
+    down = np.interp(v, *TUNDRA_LTA_ANGLE_LIMITS.ANGLE_RATE_LIMIT_DOWN)
+    assert max(up, down) <= 1.6 + 1e-9, v
+    assert up >= np.interp(v, *stock.ANGLE_RATE_LIMIT_UP) - 1e-9 and down >= np.interp(v, *stock.ANGLE_RATE_LIMIT_DOWN) - 1e-9, v
+    jerk = v ** 2 * math.radians(up * 50) / (CP.steerRatio * CP.wheelbase)
+    assert jerk <= 5.0, (v, jerk)
+  assert TUNDRA_LTA_ANGLE_LIMITS.STEER_ANGLE_MAX == stock.STEER_ANGLE_MAX
+
+
+def test_only_tundra_sets_lta_rate_safety_flag():
+  for car in (CAR.TOYOTA_TUNDRA,) + OTHER_TORQUE_TOYOTAS:
+    CP = CarInterface.get_non_essential_params(car)
+    CP_SP = CarInterface.get_non_essential_params_sp(CP, car)
+    assert bool(CP_SP.safetyParam & ToyotaSafetyFlagsSP.TUNDRA_LTA_RATE) == (car == CAR.TOYOTA_TUNDRA), car
+
+
+def test_tundra_lta_rate_guard(monkeypatch):
+  """Through the real carcontroller in LTA mode at 5 m/s, with openpilot asking for 90 deg: while the wheel already turns
+  at 90 deg/s or more toward the command, the 0x131 angle holds; at 85 deg/s, or turning the other way, it keeps moving
+  1.6 deg per frame. Every frame passes the panda safety."""
+  from opendbc.safety.tests.libsafety import libsafety_py
+
+  CP, CP_SP = _lta_params(monkeypatch)
+  CI = CarInterface(CP, CP_SP)
+  CI.CC.secoc_key = PLACEHOLDER_KEY
+  packer = CI.CC.packer
+  safety = libsafety_py.libsafety
+  safety.set_current_safety_param_sp(CP_SP.safetyParam)
+  cfg = CP.safetyConfigs[-1]
+  assert safety.set_safety_hooks(cfg.safetyModel.raw, cfg.safetyParam) == 0
+  safety.init_tests()
+  safety.set_controls_allowed(True)
+
+  meas, t, i, moved = 0., 0, 0, []
+  CC_SP = structs.CarControlSP()
+  for rate in (0., 95., 120., 85., -95., 0.):
+    angles = []
+    for _ in range(40):
+      safety.set_timer(i * 10_000)
+      msgs = _angle_msgs(packer, meas, rate=rate) + [packer.make_can_msg("WHEEL_SPEEDS", 0, {f"WHEEL_SPEED_{w}": 18.
+                                                                                               for w in ("FL", "FR", "RL", "RR")})]
+      for addr, dat, bus in msgs:
+        assert safety.safety_rx_hook(libsafety_py.make_CANPacket(addr, bus, dat)), (i, hex(addr))
+      CI.update([(t, msgs)])
+      CI.CS.secoc_synchronization = dict(SYNC)
+      CC = structs.CarControl(enabled=True, latActive=True)
+      CC.actuators.steeringAngleDeg = 90.
+      _, sends = CI.apply(CC.as_reader(), CC_SP, t)
+      for a, d, b in sends:
+        assert safety.safety_tx_hook(libsafety_py.make_CANPacket(a, b % 4, d)), (i, rate, hex(a), d.hex())
+        if a == 0x131:
+          angles.append(_decode_lta_2(d)["angle"])
+      if angles:
+        meas = angles[-1] * 0.0573
+      t += int(DT_CTRL * 1e9)
+      i += 1
+    moved.append(angles[-1] - angles[0])
+  # 20 LTA frames per stretch, by wheel rate 0, 95, 120, 85, -95, 0: 19 steps of 1.6 deg (27.9 counts) when free, none
+  # when held; in the last stretch the angle already sits at the 90 deg command
+  r0, r95, r120, r85, rm95, r0_end = moved
+  assert r95 == r120 == 0 and r0_end == 0, moved
+  assert r0 > 400 and r85 > 400 and rm95 > 400, moved
