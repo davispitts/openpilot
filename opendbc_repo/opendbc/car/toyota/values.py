@@ -42,7 +42,12 @@ class CarControllerParams:
       self.ACCEL_MAX = 1.5  # m/s2, lower than allowed 2.0 m/s^2 for tuning reasons
     self.ACCEL_MIN = -3.5  # m/s2
 
-    if CP.lateralTuning.which() == 'torque':
+    if CP.lateralTuning.which() == 'torque' and CP.carFingerprint == CAR.TOYOTA_TUNDRA:
+      # sunnypilot: the Tundra EPS takes up to 50 counts per STEERING_LKA message (above |360|) before it faults;
+      # 40 keeps a 10-count margin, 0.375s to peak torque. The panda allows it via ToyotaSafetyFlagsSP.TUNDRA_STEER_RATE.
+      self.STEER_DELTA_UP = 40
+      self.STEER_DELTA_DOWN = 40
+    elif CP.lateralTuning.which() == 'torque':
       self.STEER_DELTA_UP = 15       # 1.0s time to peak torque
       self.STEER_DELTA_DOWN = 25     # always lower than 45 otherwise the Rav4 faults (Prius seems ok with 50)
     else:

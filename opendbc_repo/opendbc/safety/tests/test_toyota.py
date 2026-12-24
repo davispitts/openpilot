@@ -517,5 +517,32 @@ class TestToyotaSecOcSafety(TestToyotaSecOcSafetyBase):
         should_tx = np.isclose(accel, self.INACTIVE_ACCEL, atol=0.0001)
         self.assertEqual(should_tx, self._tx(self._accel_msg_343(accel)))
         self.assertEqual(should_tx, self._tx(self._accel_msg_343(accel, cancel_req=1)))
+
+
+class TestToyotaSecOcTundraSteerRate(TestToyotaSecOcSafety, common.MotorTorqueSteeringSafetyTest, common.SteerRequestCutSafetyTest):
+  """sunnypilot: 2022+ Tundra. Its EPS takes up to 50 counts per STEERING_LKA message (above |360|) before it faults,
+  so ToyotaSafetyFlagsSP.TUNDRA_STEER_RATE allows 40 per frame both ways, real-time limit 40 * 25 frames * 1.2."""
+
+  SAFETY_PARAM_SP = ToyotaSafetyFlagsSP.TUNDRA_STEER_RATE
+
+  MAX_RATE_UP = 40
+  MAX_RATE_DOWN = 40
+  MAX_TORQUE_LOOKUP = [0], [1500]
+  MAX_RT_DELTA = 1200
+  MAX_TORQUE_ERROR = 350
+  TORQUE_MEAS_TOLERANCE = 1  # toyota safety adds one to be conservative for rounding
+
+  MIN_VALID_STEERING_FRAMES = 17
+  MAX_INVALID_STEERING_FRAMES = 1
+
+  def test_steer_rate_needs_the_flag(self):
+    # the same SecOC mode without the flag keeps the stock 15 up / 25 down
+    for param_sp, step, allowed in ((self.SAFETY_PARAM_SP, 40, True), (self.SAFETY_PARAM_SP, 41, False),
+                                    (ToyotaSafetyFlagsSP.DEFAULT, 15, True), (ToyotaSafetyFlagsSP.DEFAULT, 16, False)):
+      self.safety.set_current_safety_param_sp(param_sp)
+      self.safety.set_safety_hooks(self.SAFETY_MODEL, self.SAFETY_PARAM)
+      self.safety.set_controls_allowed(True)
+      self._set_prev_torque(0)
+      self.assertEqual(allowed, self._tx(self._torque_cmd_msg(step)), f"{param_sp=} {step=}")
 if __name__ == "__main__":
   unittest.main()

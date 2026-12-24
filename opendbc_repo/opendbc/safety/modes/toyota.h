@@ -226,6 +226,22 @@ static bool toyota_tx_hook(const CANPacket_t *msg) {
     .has_steer_req_tolerance = true,
   };
 
+  // sunnypilot: the 2022+ Tundra EPS takes up to 50 counts per STEERING_LKA message (above |360|) before it faults.
+  // openpilot ramps 40 per frame both ways on it; only the rate limits differ from the stock Toyota limits above.
+  const TorqueSteeringLimits TOYOTA_TUNDRA_TORQUE_STEERING_LIMITS = {
+    .max_torque = 1500,
+    .max_rate_up = 40,
+    .max_rate_down = 40,
+    .max_torque_error = 350,
+    .max_rt_delta = 1200,       // the real time limit is 4800/sec, a 20% buffer on 40 per frame
+    .type = TorqueMotorLimited,
+
+    .min_valid_request_frames = 17,
+    .max_invalid_request_frames = 1,
+    .min_valid_request_rt_interval = 162000,
+    .has_steer_req_tolerance = true,
+  };
+
   static const AngleSteeringLimits TOYOTA_ANGLE_STEERING_LIMITS = {
     // LTA angle limits
     // factor for STEER_TORQUE_SENSOR->STEER_ANGLE and STEERING_LTA->STEER_ANGLE_CMD (1 / 0.0573)
@@ -361,7 +377,9 @@ static bool toyota_tx_hook(const CANPacket_t *msg) {
     bool steer_req = GET_BIT(msg, 0U);
     // When using LTA (angle control), assert no actuation on LKA message
     if (!safety_setup.toyota_lta) {
-      if (steer_torque_cmd_checks(desired_torque, steer_req, TOYOTA_TORQUE_STEERING_LIMITS)) {
+      const TorqueSteeringLimits torque_limits = safety_setup.toyota_tundra_steer_rate ? TOYOTA_TUNDRA_TORQUE_STEERING_LIMITS
+                                                                                       : TOYOTA_TORQUE_STEERING_LIMITS;
+      if (steer_torque_cmd_checks(desired_torque, steer_req, torque_limits)) {
         tx = false;
       }
     } else {
@@ -441,6 +459,7 @@ static safety_config toyota_init(uint16_t param) {
   const uint16_t TOYOTA_PARAM_SP_UNSUPPORTED_DSU = 1;
   const uint16_t TOYTOA_PARAM_SP_GAS_INTERCEPTOR = 2;
   const uint16_t TOYOTA_PARAM_SP_ENHANCED_BSM = 4;
+  const uint16_t TOYOTA_PARAM_SP_TUNDRA_STEER_RATE = 8;
 
 #ifdef ALLOW_DEBUG
   const uint32_t TOYOTA_PARAM_SECOC = 8UL << TOYOTA_PARAM_OFFSET;
@@ -456,6 +475,7 @@ static safety_config toyota_init(uint16_t param) {
   const bool toyota_unsupported_dsu = GET_FLAG(safety_setup.current_safety_param_sp, TOYOTA_PARAM_SP_UNSUPPORTED_DSU);
   safety_setup.enable_gas_interceptor = GET_FLAG(safety_setup.current_safety_param_sp, TOYTOA_PARAM_SP_GAS_INTERCEPTOR);
   safety_setup.toyota_enhanced_bsm = GET_FLAG(safety_setup.current_safety_param_sp, TOYOTA_PARAM_SP_ENHANCED_BSM);
+  safety_setup.toyota_tundra_steer_rate = GET_FLAG(safety_setup.current_safety_param_sp, TOYOTA_PARAM_SP_TUNDRA_STEER_RATE);
 
   // gas interceptor should not be used if openpilot is not controlling longitudinal or is a TSK car
   if (safety_setup.toyota_stock_longitudinal || safety_setup.toyota_secoc) {

@@ -27,3 +27,4 @@ class ToyotaSafetyFlagsSP:
   UNSUPPORTED_DSU = 1
   GAS_INTERCEPTOR = 2
   ENHANCED_BSM = 4
+  TUNDRA_STEER_RATE = 8  # 2022+ Tundra: LKA torque ramps 40 per frame both ways (its EPS takes up to 50)
