@@ -42,6 +42,10 @@ class CarControllerParams:
       self.ACCEL_MAX = 1.5  # m/s2, lower than allowed 2.0 m/s^2 for tuning reasons
     self.ACCEL_MIN = -3.5  # m/s2
 
+    # LTA: TORQUE_WIND_DOWN goes to 0 once the EPS torque reading (steeringTorqueEps) reaches this. sunnypilot: the
+    # Tundra uses 2250 (its LKA cap stays STEER_MAX); the panda allows it via ToyotaSafetyFlagsSP.TUNDRA_LTA_TORQUE.
+    self.LTA_MAX_EPS_TORQUE = 2250 if CP.carFingerprint == CAR.TOYOTA_TUNDRA else self.STEER_MAX
+
     if CP.lateralTuning.which() == 'torque' and CP.carFingerprint == CAR.TOYOTA_TUNDRA:
       # sunnypilot: the Tundra EPS takes up to 50 counts per STEERING_LKA message (above |360|) before it faults;
       # 40 keeps a 10-count margin, 0.375s to peak torque. The panda allows it via ToyotaSafetyFlagsSP.TUNDRA_STEER_RATE.

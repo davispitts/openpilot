@@ -28,3 +28,4 @@ class ToyotaSafetyFlagsSP:
   GAS_INTERCEPTOR = 2
   ENHANCED_BSM = 4
   TUNDRA_STEER_RATE = 8  # 2022+ Tundra: LKA torque ramps 40 per frame both ways (its EPS takes up to 50)
+  TUNDRA_LTA_TORQUE = 16  # 2022+ Tundra: LTA wind-down gate on the EPS torque reading at 2250 (stock 1500)

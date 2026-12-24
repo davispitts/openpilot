@@ -305,3 +305,63 @@ def test_tundra_lta_driver_override_frames_pass_its_panda_safety(monkeypatch):
       meas = _decode_lta_2(lta2[-1])["angle"] * 0.0573   # after the override the wheel follows openpilot again
     t += int(DT_CTRL * 1e9)
   assert released > 150                                 # the request bits stay off through the override
+
+
+# The LTA torque gate: openpilot sets TORQUE_WIND_DOWN to 0 once the EPS's torque reading (steeringTorqueEps) reaches it,
+# and the panda enforces the same number. Stock Toyota is STEER_MAX (1500); the Tundra uses 2250 (Davis 2026-12-23).
+def test_tundra_lta_gate_is_2250_others_1500(monkeypatch):
+  CP, _ = _lta_params(monkeypatch)
+  assert CarControllerParams(CP).LTA_MAX_EPS_TORQUE == 2250
+  assert CarControllerParams(CP).STEER_MAX == 1500             # the LKA cap stays: the EPS faults past 1500 counts
+  for car in OTHER_TORQUE_TOYOTAS:
+    params = CarControllerParams(CarInterface.get_non_essential_params(car))
+    assert params.LTA_MAX_EPS_TORQUE == params.STEER_MAX == 1500, car
+
+
+def test_only_tundra_sets_lta_torque_safety_flag():
+  for car in (CAR.TOYOTA_TUNDRA,) + OTHER_TORQUE_TOYOTAS:
+    CP = CarInterface.get_non_essential_params(car)
+    CP_SP = CarInterface.get_non_essential_params_sp(CP, car)
+    assert bool(CP_SP.safetyParam & ToyotaSafetyFlagsSP.TUNDRA_LTA_TORQUE) == (car == CAR.TOYOTA_TUNDRA), car
+
+
+def test_tundra_lta_wind_down_gate_at_2250(monkeypatch):
+  """Steady EPS torque readings through the real carcontroller in LTA mode: TORQUE_WIND_DOWN stays 100 below 2250 and
+  drops to 0 above it, and every frame passes the panda safety with the Tundra's flags."""
+  from opendbc.car.toyota.values import EPS_SCALE
+  from opendbc.safety.tests.libsafety import libsafety_py
+
+  CP, CP_SP = _lta_params(monkeypatch)
+  CI = CarInterface(CP, CP_SP)
+  CI.CC.secoc_key = PLACEHOLDER_KEY
+  packer = CI.CC.packer
+  safety = libsafety_py.libsafety
+  safety.set_current_safety_param_sp(CP_SP.safetyParam)
+  cfg = CP.safetyConfigs[-1]
+  assert safety.set_safety_hooks(cfg.safetyModel.raw, cfg.safetyParam) == 0
+  safety.init_tests()
+  safety.set_controls_allowed(True)
+  scale = EPS_SCALE[CAR.TOYOTA_TUNDRA] / 100.
+
+  twd, t, i = {}, 0, 0
+  CC_SP = structs.CarControlSP()
+  for level in (1000., 2000., 2200., 2300., 2600., 1400.):
+    for _ in range(40):
+      safety.set_timer(i * 10_000)
+      msgs = [packer.make_can_msg("STEER_TORQUE_SENSOR", 0, {"STEER_ANGLE": 0., "STEER_ANGLE_INITIALIZING": 0,
+                                                              "STEER_TORQUE_EPS": level / scale}),
+              packer.make_can_msg("STEER_ANGLE_SENSOR", 0, {"STEER_ANGLE": 0.}),
+              packer.make_can_msg("WHEEL_SPEEDS", 0, {f"WHEEL_SPEED_{w}": 50. for w in ("FL", "FR", "RL", "RR")})]
+      for addr, dat, bus in msgs:
+        assert safety.safety_rx_hook(libsafety_py.make_CANPacket(addr, bus, dat))
+      CI.update([(t, msgs)])
+      CI.CS.secoc_synchronization = dict(SYNC)
+      CC = structs.CarControl(enabled=True, latActive=True)
+      _, sends = CI.apply(CC.as_reader(), CC_SP, t)
+      for a, d, b in sends:
+        assert safety.safety_tx_hook(libsafety_py.make_CANPacket(a, b % 4, d)), (i, level, hex(a), d.hex())
+        if a == 0x191:
+          twd.setdefault(level, set()).add(d[5])
+      t += int(DT_CTRL * 1e9)
+      i += 1
+  assert twd == {1000.: {100}, 2000.: {100}, 2200.: {100}, 2300.: {0}, 2600.: {0}, 1400.: {100}}, twd

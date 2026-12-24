@@ -258,6 +258,7 @@ static bool toyota_tx_hook(const CANPacket_t *msg) {
   };
 
   const int TOYOTA_LTA_MAX_MEAS_TORQUE = 1500;
+  const int TOYOTA_TUNDRA_LTA_MAX_MEAS_TORQUE = 2250;  // sunnypilot: the Tundra's LTA wind-down gate
   const int TOYOTA_LTA_MAX_DRIVER_TORQUE = 150;
 
   // longitudinal limits
@@ -358,7 +359,9 @@ static bool toyota_tx_hook(const CANPacket_t *msg) {
         tx = false;
       }
 
-      if (toyota_torque_over_limit(&safety.torque_meas, TOYOTA_LTA_MAX_MEAS_TORQUE) && (torque_wind_down != 0U)) {
+      const int lta_max_meas_torque = safety_setup.toyota_tundra_lta_torque ? TOYOTA_TUNDRA_LTA_MAX_MEAS_TORQUE
+                                                                            : TOYOTA_LTA_MAX_MEAS_TORQUE;
+      if (toyota_torque_over_limit(&safety.torque_meas, lta_max_meas_torque) && (torque_wind_down != 0U)) {
         tx = false;
       }
     }
@@ -482,6 +485,7 @@ static safety_config toyota_init(uint16_t param) {
   const uint16_t TOYTOA_PARAM_SP_GAS_INTERCEPTOR = 2;
   const uint16_t TOYOTA_PARAM_SP_ENHANCED_BSM = 4;
   const uint16_t TOYOTA_PARAM_SP_TUNDRA_STEER_RATE = 8;
+  const uint16_t TOYOTA_PARAM_SP_TUNDRA_LTA_TORQUE = 16;
 
 #ifdef ALLOW_DEBUG
   const uint32_t TOYOTA_PARAM_SECOC = 8UL << TOYOTA_PARAM_OFFSET;
@@ -498,6 +502,7 @@ static safety_config toyota_init(uint16_t param) {
   safety_setup.enable_gas_interceptor = GET_FLAG(safety_setup.current_safety_param_sp, TOYTOA_PARAM_SP_GAS_INTERCEPTOR);
   safety_setup.toyota_enhanced_bsm = GET_FLAG(safety_setup.current_safety_param_sp, TOYOTA_PARAM_SP_ENHANCED_BSM);
   safety_setup.toyota_tundra_steer_rate = GET_FLAG(safety_setup.current_safety_param_sp, TOYOTA_PARAM_SP_TUNDRA_STEER_RATE);
+  safety_setup.toyota_tundra_lta_torque = GET_FLAG(safety_setup.current_safety_param_sp, TOYOTA_PARAM_SP_TUNDRA_LTA_TORQUE);
 
   // gas interceptor should not be used if openpilot is not controlling longitudinal or is a TSK car
   if (safety_setup.toyota_stock_longitudinal || safety_setup.toyota_secoc) {

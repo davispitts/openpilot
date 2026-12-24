@@ -408,6 +408,7 @@ typedef struct {
   bool toyota_lta;
   bool toyota_enhanced_bsm;
   bool toyota_tundra_steer_rate;      // sunnypilot: 2022+ Tundra LKA torque rate 40/frame both ways
+  bool toyota_tundra_lta_torque;      // sunnypilot: 2022+ Tundra LTA wind-down gate 2250 (stock 1500)
   int toyota_dbc_eps_torque_factor;   // conversion factor for STEER_TORQUE_EPS in %: see dbc file
 
   bool volkswagen_longitudinal;
