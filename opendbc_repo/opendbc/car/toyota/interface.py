@@ -33,9 +33,16 @@ def tundra_key_present(paths=TUNDRA_SECOC_KEY_PATHS) -> bool:
 
 # sunnypilot: the Tundra steers by angle (LTA) instead of torque (LKA) while this file exists; read once, at startup
 TUNDRA_LTA_PATHS = ("/data/tundra_lta",)
+# sunnypilot: in LTA mode, its command also aims past the desired angle while the wheel trails it (carcontroller) while
+# this file exists; read once, at startup
+TUNDRA_LTA_PUSH_PATHS = ("/data/tundra_lta_push",)
 
 
 def tundra_lta_requested(paths=TUNDRA_LTA_PATHS) -> bool:
+  return any(os.path.exists(path) for path in paths)
+
+
+def tundra_lta_push_requested(paths=TUNDRA_LTA_PUSH_PATHS) -> bool:
   return any(os.path.exists(path) for path in paths)
 
 
@@ -172,6 +179,8 @@ class CarInterface(CarInterfaceBase):
       ret.safetyParam |= ToyotaSafetyFlagsSP.TUNDRA_STEER_RATE
       ret.safetyParam |= ToyotaSafetyFlagsSP.TUNDRA_LTA_TORQUE  # and its LTA wind-down gate at 3000
       ret.safetyParam |= ToyotaSafetyFlagsSP.TUNDRA_LTA_RATE  # and its faster LTA angle rates
+      if stock_cp.steerControlType == SteerControlType.angle and tundra_lta_push_requested():
+        ret.flags |= ToyotaFlagsSP.TUNDRA_LTA_PUSH.value
 
     # Detect smartDSU, which intercepts ACC_CMD from the DSU (or radar) allowing openpilot to send it
     # 0x2AA is sent by a similar device which intercepts the radar instead of DSU on NO_DSU_CARs

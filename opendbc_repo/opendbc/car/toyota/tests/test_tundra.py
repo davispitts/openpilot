@@ -484,3 +484,86 @@ def test_lta_hand_off_is_tundra_only(monkeypatch):
   assert params.LTA_HANDOFF and params.LTA_RESUME_FRAMES == 20 and params.LTA_MAX_STEER_RATE == 90.
   for car in OTHER_TORQUE_TOYOTAS:
     assert not CarControllerParams(CarInterface.get_non_essential_params(car)).LTA_HANDOFF, car
+
+
+# The Tundra's wheel sticks, then jumps, under LTA (2026-12-25 log), so with the push on (/data/tundra_lta_push) the
+# command aims past the desired angle by 0.5 times how far the wheel trails it, up to 2.5 deg, from 5 m/s with the
+# driver off the wheel; the rate limits still apply.
+def _lta_push_run(monkeypatch, desired, meas, push=True, kph=36., driver=0, rate=0.):
+  """Through the real carcontroller in LTA mode, openpilot engaged and asking for desired deg, the wheel held at meas deg
+  (STEER_RATE rate deg/s), at kph: 40 frames (20 LTA frames). Every frame passes the panda safety. Returns the 0x131
+  frames as (request, counts)."""
+  from opendbc.safety.tests.libsafety import libsafety_py
+
+  monkeypatch.setattr(toyota_interface, "tundra_lta_push_requested", lambda: push)
+  CP, CP_SP = _lta_params(monkeypatch)
+  CI = CarInterface(CP, CP_SP)
+  CI.CC.secoc_key = PLACEHOLDER_KEY
+  packer = CI.CC.packer
+  safety = libsafety_py.libsafety
+  safety.set_current_safety_param_sp(CP_SP.safetyParam)
+  cfg = CP.safetyConfigs[-1]
+  assert safety.set_safety_hooks(cfg.safetyModel.raw, cfg.safetyParam) == 0
+  safety.init_tests()
+  safety.set_controls_allowed(True)
+
+  t, frames = 0, []
+  CC_SP = structs.CarControlSP()
+  for i in range(40):
+    safety.set_timer(i * 10_000)
+    msgs = _angle_msgs(packer, meas, driver=driver, rate=rate) + [packer.make_can_msg("WHEEL_SPEEDS", 0, {f"WHEEL_SPEED_{w}": kph
+                                                                                               for w in ("FL", "FR", "RL", "RR")})]
+    for addr, dat, bus in msgs:
+      assert safety.safety_rx_hook(libsafety_py.make_CANPacket(addr, bus, dat)), (i, hex(addr))
+    CI.update([(t, msgs)])
+    CI.CS.secoc_synchronization = dict(SYNC)
+    CC = structs.CarControl(enabled=True, latActive=True)
+    CC.actuators.steeringAngleDeg = desired
+    _, sends = CI.apply(CC.as_reader(), CC_SP, t)
+    for a, d, b in sends:
+      assert safety.safety_tx_hook(libsafety_py.make_CANPacket(a, b % 4, d)), (i, desired, meas, hex(a), d.hex())
+      if a == 0x131:
+        f = _decode_lta_2(d)
+        frames.append((f["req"], f["angle"]))
+    t += int(DT_CTRL * 1e9)
+  return frames
+
+
+def _settled(frames, deg):
+  """The last 5 LTA frames request and sit within 2 counts (0.11 deg) of deg."""
+  return all(r == 1 and abs(a - deg / 0.0573) <= 2 for r, a in frames[-5:])
+
+
+def test_tundra_lta_push_aims_past_the_desired_angle(monkeypatch):
+  """Desired 10 deg at 10 m/s: wheel at 6 -> 12 (pushed 0.5 x 4), at 14 -> 8; wheel at 0 -> 12.5 (capped at 2.5);
+  desired -10 with the wheel at -30 -> -7.5."""
+  for desired, meas, want in ((10., 6., 12.), (10., 14., 8.), (10., 0., 12.5), (-10., -30., -7.5)):
+    out = _lta_push_run(monkeypatch, desired, meas)
+    assert _settled(out, want), (desired, meas, want, out[-5:])
+
+
+def test_tundra_lta_push_only_when_on_moving_and_hands_off(monkeypatch):
+  """No push without the file, under 5 m/s (4 m/s), or with the driver pressing (120: still under the 150 hand-off,
+  so LTA keeps requesting); with the driver at 200, or the wheel turning at 120 deg/s hands off, the request drops and
+  the angle follows the wheel (from the second LTA frame: the first comes before carstate has read the sensors)."""
+  assert _settled(_lta_push_run(monkeypatch, 10., 6., push=False), 10.)
+  assert _settled(_lta_push_run(monkeypatch, 10., 6., kph=14.4), 10.)
+  assert _settled(_lta_push_run(monkeypatch, 10., 6., driver=120), 10.)
+  for kw in ({"driver": 200}, {"rate": 120.}):
+    out = _lta_push_run(monkeypatch, 10., 6., **kw)
+    assert all(r == 0 and abs(a - 6. / 0.0573) <= 1 for r, a in out[1:]), (kw, out)
+
+
+def test_tundra_lta_push_flag_needs_file_tundra_and_lta(monkeypatch):
+  from opendbc.sunnypilot.car.toyota.values import ToyotaFlagsSP
+  monkeypatch.setattr(toyota_interface, "tundra_lta_push_requested", lambda: True)
+  _, CP_SP = _lta_params(monkeypatch, on=True)
+  assert CP_SP.flags & ToyotaFlagsSP.TUNDRA_LTA_PUSH
+  _, CP_SP = _lta_params(monkeypatch, on=False)
+  assert not CP_SP.flags & ToyotaFlagsSP.TUNDRA_LTA_PUSH
+  for car in OTHER_TORQUE_TOYOTAS:
+    CP = CarInterface.get_non_essential_params(car)
+    assert not CarInterface.get_non_essential_params_sp(CP, car).flags & ToyotaFlagsSP.TUNDRA_LTA_PUSH, car
+  monkeypatch.setattr(toyota_interface, "tundra_lta_push_requested", lambda: False)
+  _, CP_SP = _lta_params(monkeypatch, on=True)
+  assert not CP_SP.flags & ToyotaFlagsSP.TUNDRA_LTA_PUSH

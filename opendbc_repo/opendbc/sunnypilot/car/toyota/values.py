@@ -16,6 +16,7 @@ class ToyotaFlagsSP(IntFlag):
   STOP_AND_GO_HACK = 16
   TSS2_SMOOTH = 32
   ENHANCED_BSM = 64
+  TUNDRA_LTA_PUSH = 128  # the Tundra's LTA command aims past the desired angle while the wheel trails it (carcontroller)
 
 
 # kiBP, kiV for the PCM accel PID with TSS2_SMOOTH

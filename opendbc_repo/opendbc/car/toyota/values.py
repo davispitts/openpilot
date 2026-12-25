@@ -28,6 +28,15 @@ TUNDRA_LTA_ANGLE_LIMITS = AngleSteeringLimits(
 # while LTA is on, which the driver's own steering and the wheel spinning back after a turn both did (2026-12-24 logs).
 TUNDRA_LTA_MAX_STEER_RATE = 90.  # deg/s: no LTA request while the wheel turns this fast
 TUNDRA_LTA_RESUME_FRAMES = 20    # 0.2 s at 100 Hz: how long driver torque and wheel rate stay clear before LTA resumes
+# sunnypilot: under LTA the Tundra's wheel sticks, then jumps: logged on 2026-12-25, while the command moved over 10 deg/s
+# the wheel moved under 5 deg/s 35 % of the time, and at 10-20 m/s it trailed the desired angle by over 2.5 deg 16 % of
+# the time, as its EPS winds up torque until the wheel breaks free. With the push on (ToyotaFlagsSP.TUNDRA_LTA_PUSH),
+# the command aims past the desired angle by TUNDRA_LTA_PUSH_GAIN times how far the wheel trails it, up to
+# TUNDRA_LTA_PUSH_MAX deg, from TUNDRA_LTA_PUSH_MIN_SPEED and with the driver off the wheel. The logged response
+# (unity gain to 1 Hz, about 140 ms of lag) leaves that outer loop several times its gain in margin.
+TUNDRA_LTA_PUSH_GAIN = 0.5
+TUNDRA_LTA_PUSH_MAX = 2.5       # deg
+TUNDRA_LTA_PUSH_MIN_SPEED = 5.  # m/s
 
 
 class CarControllerParams:

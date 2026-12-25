@@ -9,7 +9,8 @@ from opendbc.car.secoc import add_mac, build_sync_mac
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.toyota import toyotacan
 from opendbc.car.toyota.values import CAR, NO_STOP_TIMER_CAR, TSS2_CAR, \
-                                        CarControllerParams, ToyotaFlags
+                                        CarControllerParams, ToyotaFlags, TUNDRA_LTA_PUSH_GAIN, TUNDRA_LTA_PUSH_MAX, \
+                                        TUNDRA_LTA_PUSH_MIN_SPEED
 from opendbc.can import CANPacker
 
 from opendbc.sunnypilot.car.toyota.enhanced_bsm import EnhancedBsmCarController
@@ -148,6 +149,15 @@ class CarController(CarControllerBase, GasInterceptorCarController):
         # sunnypilot: on SecOC (2022+ Tundra) the angle follows the wheel whenever the request bits are off, a driver
         # override included, as the panda's inactive-angle check requires
         angle_active = lat_active if self.CP.flags & ToyotaFlags.SECOC.value else CC.latActive
+
+        # sunnypilot: the Tundra's wheel sticks, then jumps, under LTA (values.py), so with the push on the command aims
+        # past the desired angle by TUNDRA_LTA_PUSH_GAIN times how far the wheel trails it, up to TUNDRA_LTA_PUSH_MAX,
+        # from TUNDRA_LTA_PUSH_MIN_SPEED with the driver off the wheel. The rate limits below still apply, and put the
+        # angle back on the wheel whenever LTA is not requesting.
+        if (self.CP_SP.flags & ToyotaFlagsSP.TUNDRA_LTA_PUSH and not CS.out.steeringPressed and
+            CS.out.vEgo >= TUNDRA_LTA_PUSH_MIN_SPEED):
+          wheel = CS.out.steeringAngleDeg + CS.out.steeringAngleOffsetDeg
+          apply_angle += float(np.clip(TUNDRA_LTA_PUSH_GAIN * (apply_angle - wheel), -TUNDRA_LTA_PUSH_MAX, TUNDRA_LTA_PUSH_MAX))
 
         # Angular rate limit based on speed
         self.last_angle = apply_std_steer_angle_limits(apply_angle, self.last_angle, CS.out.vEgoRaw,
