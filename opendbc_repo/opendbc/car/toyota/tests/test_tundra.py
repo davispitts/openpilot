@@ -404,10 +404,15 @@ def test_only_tundra_sets_lta_rate_safety_flag():
     assert bool(CP_SP.safetyParam & ToyotaSafetyFlagsSP.TUNDRA_LTA_RATE) == (car == CAR.TOYOTA_TUNDRA), car
 
 
-def test_tundra_lta_rate_guard(monkeypatch):
-  """Through the real carcontroller in LTA mode at 5 m/s, with openpilot asking for 90 deg: while the wheel already turns
-  at 90 deg/s or more toward the command, the 0x131 angle holds; at 85 deg/s, or turning the other way, it keeps moving
-  1.6 deg per frame. Every frame passes the panda safety."""
+# The Tundra EPS faults LTA (LTA_STATE 21 or 25 for a frame, then 9 for about 2 s) when the wheel turns fast while LTA is
+# on: 23 times on 2026-12-24, every time while openpilot was still requesting, with the driver turning the wheel or the
+# wheel spinning back after a turn. So openpilot hands the wheel over: no LTA request while the driver's torque is at
+# MAX_LTA_DRIVER_TORQUE_ALLOWANCE (150) or more or the wheel turns at LTA_MAX_STEER_RATE (90 deg/s) or faster, back on
+# once both have stayed clear for LTA_RESUME_FRAMES (0.2 s); the angle follows the wheel meanwhile.
+def _lta_stretches(monkeypatch, stretches, meas=10.):
+  """Through the real carcontroller in LTA mode at 5 m/s, openpilot engaged and asking for 0 deg, the wheel held at meas
+  deg: 40 frames (20 LTA frames) per (driver torque, wheel rate) stretch. Every frame passes the panda safety. Returns
+  per stretch the 0x131 frames as (request, angle counts)."""
   from opendbc.safety.tests.libsafety import libsafety_py
 
   CP, CP_SP = _lta_params(monkeypatch)
@@ -421,32 +426,61 @@ def test_tundra_lta_rate_guard(monkeypatch):
   safety.init_tests()
   safety.set_controls_allowed(True)
 
-  meas, t, i, moved = 0., 0, 0, []
+  t, i, out = 0, 0, []
   CC_SP = structs.CarControlSP()
-  for rate in (0., 95., 120., 85., -95., 0.):
-    angles = []
+  for driver, rate in stretches:
+    frames = []
     for _ in range(40):
       safety.set_timer(i * 10_000)
-      msgs = _angle_msgs(packer, meas, rate=rate) + [packer.make_can_msg("WHEEL_SPEEDS", 0, {f"WHEEL_SPEED_{w}": 18.
-                                                                                               for w in ("FL", "FR", "RL", "RR")})]
+      msgs = _angle_msgs(packer, meas, driver=driver, rate=rate) + [packer.make_can_msg("WHEEL_SPEEDS", 0, {f"WHEEL_SPEED_{w}": 18.
+                                                                                                           for w in ("FL", "FR", "RL", "RR")})]
       for addr, dat, bus in msgs:
         assert safety.safety_rx_hook(libsafety_py.make_CANPacket(addr, bus, dat)), (i, hex(addr))
       CI.update([(t, msgs)])
       CI.CS.secoc_synchronization = dict(SYNC)
       CC = structs.CarControl(enabled=True, latActive=True)
-      CC.actuators.steeringAngleDeg = 90.
+      CC.actuators.steeringAngleDeg = 0.
       _, sends = CI.apply(CC.as_reader(), CC_SP, t)
       for a, d, b in sends:
-        assert safety.safety_tx_hook(libsafety_py.make_CANPacket(a, b % 4, d)), (i, rate, hex(a), d.hex())
+        assert safety.safety_tx_hook(libsafety_py.make_CANPacket(a, b % 4, d)), (i, driver, rate, hex(a), d.hex())
         if a == 0x131:
-          angles.append(_decode_lta_2(d)["angle"])
-      if angles:
-        meas = angles[-1] * 0.0573
+          f = _decode_lta_2(d)
+          frames.append((f["req"], f["angle"]))
       t += int(DT_CTRL * 1e9)
       i += 1
-    moved.append(angles[-1] - angles[0])
-  # 20 LTA frames per stretch, by wheel rate 0, 95, 120, 85, -95, 0: 19 steps of 1.6 deg (27.9 counts) when free, none
-  # when held; in the last stretch the angle already sits at the 90 deg command
-  r0, r95, r120, r85, rm95, r0_end = moved
-  assert r95 == r120 == 0 and r0_end == 0, moved
-  assert r0 > 400 and r85 > 400 and rm95 > 400, moved
+    out.append(frames)
+  return out
+
+
+def _wheel_counts(meas=10.):
+  return round(meas / 0.0573)
+
+
+def test_tundra_lta_hands_the_wheel_to_the_driver(monkeypatch):
+  """Driver torque 0, 200, 0, 120, 0: the request stays on below 150 (LTA still blends there), drops on the first frame
+  at 200 with the angle on the wheel, and comes back 10 LTA frames (0.2 s) after the driver lets go."""
+  out = _lta_stretches(monkeypatch, [(0, 0.), (200, 0.), (0, 0.), (120, 0.), (0, 0.)])
+  reqs = [[r for r, _ in s] for s in out]
+  assert reqs[0] == [1] * 20 and reqs[3] == [1] * 20 and reqs[4] == [1] * 20, reqs
+  assert reqs[1] == [0] * 20, reqs
+  assert reqs[2] == [0] * 10 + [1] * 10, reqs
+  assert all(abs(a - _wheel_counts()) <= 1 for r, a in out[1] + out[2][:10] if not r), out[1]
+
+
+def test_tundra_lta_lets_go_while_the_wheel_spins(monkeypatch):
+  """Wheel rate 0, 95, 120, 60, -95, 0 deg/s with no driver torque: no request at 90 deg/s or more either way, the angle
+  on the wheel meanwhile, and the request back 10 LTA frames after the rate drops under 90."""
+  out = _lta_stretches(monkeypatch, [(0, 0.), (0, 95.), (0, 120.), (0, 60.), (0, -95.), (0, 0.)])
+  reqs = [[r for r, _ in s] for s in out]
+  assert reqs[0] == [1] * 20, reqs
+  assert reqs[1] == reqs[2] == reqs[4] == [0] * 20, reqs
+  assert reqs[3] == reqs[5] == [0] * 10 + [1] * 10, reqs
+  assert all(abs(a - _wheel_counts()) <= 1 for s in out for r, a in s if not r), out
+
+
+def test_lta_hand_off_is_tundra_only(monkeypatch):
+  CP, _ = _lta_params(monkeypatch)
+  params = CarControllerParams(CP)
+  assert params.LTA_HANDOFF and params.LTA_RESUME_FRAMES == 20 and params.LTA_MAX_STEER_RATE == 90.
+  for car in OTHER_TORQUE_TOYOTAS:
+    assert not CarControllerParams(CarInterface.get_non_essential_params(car)).LTA_HANDOFF, car

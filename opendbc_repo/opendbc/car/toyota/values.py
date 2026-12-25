@@ -24,7 +24,10 @@ TUNDRA_LTA_ANGLE_LIMITS = AngleSteeringLimits(
   ([13.5, 22.0, 38.5], [1.6, 0.59, 0.17]),
   ([13.5, 22.0, 38.5], [1.6, 0.59, 0.26]),
 )
-TUNDRA_LTA_MAX_STEER_RATE = 90.  # deg/s: hold the LTA angle while the wheel already turns this fast toward it
+# The Tundra EPS faults LTA (LTA_STATE 21 or 25 for a frame, then 9 for about 2 s) when the wheel turns past 100 deg/s
+# while LTA is on, which the driver's own steering and the wheel spinning back after a turn both did (2026-12-24 logs).
+TUNDRA_LTA_MAX_STEER_RATE = 90.  # deg/s: no LTA request while the wheel turns this fast
+TUNDRA_LTA_RESUME_FRAMES = 20    # 0.2 s at 100 Hz: how long driver torque and wheel rate stay clear before LTA resumes
 
 
 class CarControllerParams:
@@ -61,6 +64,9 @@ class CarControllerParams:
     if CP.carFingerprint == CAR.TOYOTA_TUNDRA:
       self.ANGLE_LIMITS = TUNDRA_LTA_ANGLE_LIMITS
     self.LTA_MAX_STEER_RATE = TUNDRA_LTA_MAX_STEER_RATE if CP.carFingerprint == CAR.TOYOTA_TUNDRA else float('inf')
+    # sunnypilot: the Tundra hands the wheel to the driver in LTA mode (carcontroller)
+    self.LTA_HANDOFF = CP.carFingerprint == CAR.TOYOTA_TUNDRA
+    self.LTA_RESUME_FRAMES = TUNDRA_LTA_RESUME_FRAMES
 
     if CP.lateralTuning.which() == 'torque' and CP.carFingerprint == CAR.TOYOTA_TUNDRA:
       # sunnypilot: the Tundra EPS takes up to 50 counts per STEERING_LKA message (above |360|) before it faults;

@@ -66,6 +66,7 @@ class CarController(CarControllerBase, GasInterceptorCarController):
     self.standstill_req = False
     self.permit_braking = True
     self.steer_rate_counter = 0
+    self.lta_clear_frames = self.params.LTA_RESUME_FRAMES
     self.distance_button = 0
 
     # *** start long control state ***
@@ -93,6 +94,17 @@ class CarController(CarControllerBase, GasInterceptorCarController):
     hud_control = CC.hudControl
     pcm_cancel_cmd = CC.cruiseControl.cancel
     lat_active = CC.latActive and abs(CS.out.steeringTorque) < MAX_USER_TORQUE
+
+    # sunnypilot: the Tundra EPS faults LTA when the wheel turns fast while LTA is on, as it did with the driver steering
+    # and with the wheel spinning back after a turn. Hand the wheel over instead: no LTA request while the driver's
+    # torque is at MAX_LTA_DRIVER_TORQUE_ALLOWANCE or more (where LTA torque already winds down to zero) or the wheel
+    # turns at LTA_MAX_STEER_RATE or faster, and back on once both have stayed clear for LTA_RESUME_FRAMES. The angle
+    # follows the wheel meanwhile (angle_active below), so LTA picks up from where the wheel is.
+    if self.params.LTA_HANDOFF and self.CP.steerControlType == SteerControlType.angle:
+      clear = (abs(CS.out.steeringTorque) < self.params.MAX_LTA_DRIVER_TORQUE_ALLOWANCE and
+               abs(CS.out.steeringRateDeg) < self.params.LTA_MAX_STEER_RATE)
+      self.lta_clear_frames = min(self.lta_clear_frames + 1, self.params.LTA_RESUME_FRAMES) if clear else 0
+      lat_active = lat_active and self.lta_clear_frames >= self.params.LTA_RESUME_FRAMES
 
     if len(CC.orientationNED) == 3:
       self.pitch.update(CC.orientationNED[1])
@@ -138,16 +150,9 @@ class CarController(CarControllerBase, GasInterceptorCarController):
         angle_active = lat_active if self.CP.flags & ToyotaFlags.SECOC.value else CC.latActive
 
         # Angular rate limit based on speed
-        prev_angle = self.last_angle
         self.last_angle = apply_std_steer_angle_limits(apply_angle, self.last_angle, CS.out.vEgoRaw,
                                                        CS.out.steeringAngleDeg + CS.out.steeringAngleOffsetDeg,
                                                        angle_active, self.params.ANGLE_LIMITS)
-
-        # sunnypilot: the Tundra EPS faults when the wheel turns past 100 deg/s hands-off; while it already turns this
-        # fast toward the command, hold the angle rather than push it further
-        if angle_active and abs(CS.out.steeringRateDeg) >= self.params.LTA_MAX_STEER_RATE and \
-           (self.last_angle - prev_angle) * CS.out.steeringRateDeg > 0:
-          self.last_angle = prev_angle
 
     self.last_torque = apply_torque
 
