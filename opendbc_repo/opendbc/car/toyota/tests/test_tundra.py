@@ -1,6 +1,8 @@
 """2022+ Toyota Tundra (SecOC EPS running the r4p patch): platform rules, gear message, and the steering frames the stock
 SecOC path sends with a placeholder key. r4p makes the EPS deliver these frames whatever their MAC is, so only the
 freshness fields have to be right."""
+import math
+
 from opendbc.car import DT_CTRL, structs
 from opendbc.car.secoc import add_mac
 from opendbc.car.toyota import interface as toyota_interface
@@ -489,11 +491,14 @@ def test_lta_hand_off_is_tundra_only(monkeypatch):
 # The Tundra's wheel sticks, then jumps, under LTA (2026-12-25 log), so with the push on (/data/tundra_lta_push) the
 # command aims past the desired angle by 0.5 times how far the wheel trails it, up to 2.5 deg, from 5 m/s with the
 # driver off the wheel; the rate limits still apply.
-def _lta_push_run(monkeypatch, desired, meas, push=True, kph=36., driver=0, rate=0.):
+def _lta_push_run(monkeypatch, desired, meas, push=True, kph=36., driver=0, rate=0., n=40):
   """Through the real carcontroller in LTA mode, openpilot engaged and asking for desired deg, the wheel held at meas deg
-  (STEER_RATE rate deg/s), at kph: 40 frames (20 LTA frames). Every frame passes the panda safety. Returns the 0x131
-  frames as (request, counts)."""
+  (STEER_RATE rate deg/s), at kph: n frames (n / 2 LTA frames). desired, meas and driver may instead be functions of the
+  100 Hz frame index. Every frame passes the panda safety. Returns the 0x131 frames as (request, counts)."""
   from opendbc.safety.tests.libsafety import libsafety_py
+
+  def at(x, i):
+    return x(i) if callable(x) else x
 
   monkeypatch.setattr(toyota_interface, "tundra_lta_push_requested", lambda: push)
   CP, CP_SP = _lta_params(monkeypatch)
@@ -509,19 +514,19 @@ def _lta_push_run(monkeypatch, desired, meas, push=True, kph=36., driver=0, rate
 
   t, frames = 0, []
   CC_SP = structs.CarControlSP()
-  for i in range(40):
+  for i in range(n):
     safety.set_timer(i * 10_000)
-    msgs = _angle_msgs(packer, meas, driver=driver, rate=rate) + [packer.make_can_msg("WHEEL_SPEEDS", 0, {f"WHEEL_SPEED_{w}": kph
-                                                                                               for w in ("FL", "FR", "RL", "RR")})]
+    msgs = _angle_msgs(packer, at(meas, i), driver=at(driver, i), rate=rate) + \
+      [packer.make_can_msg("WHEEL_SPEEDS", 0, {f"WHEEL_SPEED_{w}": kph for w in ("FL", "FR", "RL", "RR")})]
     for addr, dat, bus in msgs:
       assert safety.safety_rx_hook(libsafety_py.make_CANPacket(addr, bus, dat)), (i, hex(addr))
     CI.update([(t, msgs)])
     CI.CS.secoc_synchronization = dict(SYNC)
     CC = structs.CarControl(enabled=True, latActive=True)
-    CC.actuators.steeringAngleDeg = desired
+    CC.actuators.steeringAngleDeg = at(desired, i)
     _, sends = CI.apply(CC.as_reader(), CC_SP, t)
     for a, d, b in sends:
-      assert safety.safety_tx_hook(libsafety_py.make_CANPacket(a, b % 4, d)), (i, desired, meas, hex(a), d.hex())
+      assert safety.safety_tx_hook(libsafety_py.make_CANPacket(a, b % 4, d)), (i, at(desired, i), at(meas, i), hex(a), d.hex())
       if a == 0x131:
         f = _decode_lta_2(d)
         frames.append((f["req"], f["angle"]))
@@ -552,6 +557,40 @@ def test_tundra_lta_push_only_when_on_moving_and_hands_off(monkeypatch):
   for kw in ({"driver": 200}, {"rate": 120.}):
     out = _lta_push_run(monkeypatch, 10., 6., **kw)
     assert all(r == 0 and abs(a - 6. / 0.0573) <= 1 for r, a in out[1:]), (kw, out)
+
+
+def _p2p(frames):
+  return max(a for _, a in frames) - min(a for _, a in frames)
+
+
+def test_tundra_lta_push_passes_no_fast_wiggle(monkeypatch):
+  """The push works on the desired-vs-wheel gap smoothed at 2 Hz, so a 10 Hz wiggle in the wheel or in openpilot's
+  desired angle (2026-12-25 logs: the instant push lifted the command's above-4-Hz jitter to 1.49x the desired's)
+  barely gets through. Wheel 7 +- 1 deg at 10 Hz under a steady 10: the instant push swings the command 0.95 deg
+  (0.5 x the wheel's 1.9 peak to peak at 50 Hz); smoothed it stays within 0.4 deg, around 11.5. Desired 10 +- 0.5
+  at 10 Hz with the wheel at 6: the command swings at most 1.2x the desired (instant push: 1.5x)."""
+  wiggle = lambda i: math.sin(2 * math.pi * 10 * i * DT_CTRL)  # noqa: E731
+  out = _lta_push_run(monkeypatch, 10., lambda i: 7. + wiggle(i), n=80)[-20:]
+  assert all(r == 1 for r, _ in out)
+  assert _p2p(out) <= 7, out
+  assert abs(sum(a for _, a in out) / len(out) - 11.5 / 0.0573) <= 3, out
+
+  desired = lambda i: 10. + 0.5 * wiggle(i)  # noqa: E731
+  out = _lta_push_run(monkeypatch, desired, 6., n=80)[-20:]
+  want = max(desired(i) for i in range(40, 80, 2)) - min(desired(i) for i in range(40, 80, 2))
+  assert all(r == 1 for r, _ in out)
+  assert _p2p(out) <= 1.2 * want / 0.0573, (_p2p(out) * 0.0573, want)
+
+
+def test_tundra_lta_push_eases_in_after_the_driver_lets_go(monkeypatch):
+  """Settled pushing (desired 10, wheel 6: command 12), then the driver presses at 120 (under the 150 hand-off, so LTA
+  keeps requesting, no push: command back to 10) while the wheel moves to 14, then lets go: the push starts again from
+  nothing, so the first LTA frame stays within 0.6 deg of 10 (instant push: 8.4 at the rate limit; a filter kept from
+  before the press: 11.2), and it settles at 8."""
+  out = _lta_push_run(monkeypatch, 10., lambda i: 6. if i < 40 else 14., driver=lambda i: 120 if 40 <= i < 60 else 0, n=100)
+  assert _settled(out[:20], 12.) and _settled(out[:30], 10.), out
+  assert out[30][0] == 1 and abs(out[30][1] - 10. / 0.0573) <= 0.6 / 0.0573, out[28:34]
+  assert _settled(out, 8.), out[-5:]
 
 
 def test_tundra_lta_push_flag_needs_file_tundra_and_lta(monkeypatch):

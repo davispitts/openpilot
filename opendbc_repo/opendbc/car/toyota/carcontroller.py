@@ -10,7 +10,7 @@ from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.toyota import toyotacan
 from opendbc.car.toyota.values import CAR, NO_STOP_TIMER_CAR, TSS2_CAR, \
                                         CarControllerParams, ToyotaFlags, TUNDRA_LTA_PUSH_GAIN, TUNDRA_LTA_PUSH_MAX, \
-                                        TUNDRA_LTA_PUSH_MIN_SPEED
+                                        TUNDRA_LTA_PUSH_MIN_SPEED, TUNDRA_LTA_PUSH_RC
 from opendbc.can import CANPacker
 
 from opendbc.sunnypilot.car.toyota.enhanced_bsm import EnhancedBsmCarController
@@ -68,6 +68,7 @@ class CarController(CarControllerBase, GasInterceptorCarController):
     self.permit_braking = True
     self.steer_rate_counter = 0
     self.lta_clear_frames = self.params.LTA_RESUME_FRAMES
+    self.lta_push_gap = FirstOrderFilter(0., TUNDRA_LTA_PUSH_RC, DT_CTRL * 2)  # updated on LTA frames (every other frame)
     self.distance_button = 0
 
     # *** start long control state ***
@@ -152,12 +153,16 @@ class CarController(CarControllerBase, GasInterceptorCarController):
 
         # sunnypilot: the Tundra's wheel sticks, then jumps, under LTA (values.py), so with the push on the command aims
         # past the desired angle by TUNDRA_LTA_PUSH_GAIN times how far the wheel trails it, up to TUNDRA_LTA_PUSH_MAX,
-        # from TUNDRA_LTA_PUSH_MIN_SPEED with the driver off the wheel. The rate limits below still apply, and put the
-        # angle back on the wheel whenever LTA is not requesting.
+        # from TUNDRA_LTA_PUSH_MIN_SPEED with the driver off the wheel. The gap is smoothed (TUNDRA_LTA_PUSH_RC) so the
+        # push adds no fast jitter, and starts from zero whenever the push comes back on. The rate limits below still
+        # apply, and put the angle back on the wheel whenever LTA is not requesting.
         if (self.CP_SP.flags & ToyotaFlagsSP.TUNDRA_LTA_PUSH and not CS.out.steeringPressed and
             CS.out.vEgo >= TUNDRA_LTA_PUSH_MIN_SPEED):
           wheel = CS.out.steeringAngleDeg + CS.out.steeringAngleOffsetDeg
-          apply_angle += float(np.clip(TUNDRA_LTA_PUSH_GAIN * (apply_angle - wheel), -TUNDRA_LTA_PUSH_MAX, TUNDRA_LTA_PUSH_MAX))
+          gap = self.lta_push_gap.update(apply_angle - wheel)
+          apply_angle += float(np.clip(TUNDRA_LTA_PUSH_GAIN * gap, -TUNDRA_LTA_PUSH_MAX, TUNDRA_LTA_PUSH_MAX))
+        else:
+          self.lta_push_gap.x = 0.
 
         # Angular rate limit based on speed
         self.last_angle = apply_std_steer_angle_limits(apply_angle, self.last_angle, CS.out.vEgoRaw,
