@@ -40,9 +40,10 @@ TUNDRA_LTA_PUSH_MIN_SPEED = 5.  # m/s
 # The push works on the gap smoothed by a first-order filter with this time constant (corner 1 / (2 pi 0.08) = 2.0 Hz),
 # started from zero each time the push comes on. Taken straight, the gap carried openpilot's own fast jitter into the
 # command: on the first drive with the push (2026-12-25) the command's above-4-Hz jitter was 1.49x the desired angle's
-# (0.96x without the push), and hands-light EPS torque chatter at 8-16 Hz came twice as often. The EPS follows the
-# command at unity gain to 1 Hz and 0.70 at 1.56 Hz, while the desired angle's jitter lines start at 5 Hz, so the corner
-# keeps 89 % of the push at 1 Hz and lets 37 % through at 5 Hz, 19 % at 10 Hz.
+# (0.96x without the push). Hands-light EPS torque chatter at 8-16 Hz was also more frequent on that drive, but it came
+# mostly at speeds the drive without the push barely covered and didn't follow the push's jitter, so it isn't pinned on
+# the push. The EPS follows the command at unity gain to 1 Hz and 0.70 at 1.56 Hz, while the desired angle's jitter lines
+# start at 5 Hz, so the corner keeps 89 % of the push at 1 Hz and lets 37 % through at 5 Hz, 19 % at 10 Hz.
 TUNDRA_LTA_PUSH_RC = 0.08       # s
 
 
