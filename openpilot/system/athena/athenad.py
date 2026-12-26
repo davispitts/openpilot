@@ -47,6 +47,7 @@ from openpilot.common.realtime import set_core_affinity
 from openpilot.common.hardware import HARDWARE, PC
 from openpilot.system.loggerd.config import CAMERA_FPS, SEGMENT_LENGTH
 from openpilot.system.loggerd.xattr_cache import getxattr, setxattr
+from openpilot.system.loggerd.uploads_gate import uploads_blocked
 from openpilot.tools.lib.helpers import RE
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.version import get_build_metadata
@@ -339,6 +340,12 @@ def upload_handler(end_event: threading.Event) -> None:
       age = datetime.now() - datetime.fromtimestamp(item.created_at / 1000)
       if age.total_seconds() > MAX_AGE:
         cloudlog.event("athena.upload_handler.expired", item=item, error=True)
+        finish_upload(tid)
+        continue
+
+      # sunnypilot (Tundra fork): drop it while the device keeps its data (openpilot/system/loggerd/uploads_gate.py)
+      if uploads_blocked():
+        cloudlog.event("athena.upload_handler.blocked", fn=item.path)
         finish_upload(tid)
         continue
 
@@ -705,6 +712,12 @@ def uploadFileToUrl(fn: str, url: str, headers: dict[str, str]) -> UploadFilesTo
 
 @dispatcher.add_method(files_data=list_of(UPLOAD_FILE))
 def uploadFilesToUrls(files_data: list[UploadFileDict]) -> UploadFilesToUrlResponse:
+  # sunnypilot (Tundra fork): refuse while the device keeps its data (openpilot/system/loggerd/uploads_gate.py)
+  if uploads_blocked():
+    refused = [UploadFile.from_dict(d).fn for d in files_data]
+    cloudlog.event("athena.uploadFilesToUrls.blocked", count=len(refused))
+    return {"enqueued": 0, "items": [], "failed": refused}
+
   files = map(UploadFile.from_dict, files_data)
 
   items: list[UploadItemDict] = []
@@ -995,6 +1008,10 @@ def log_handler(end_event: threading.Event, log_attr_name=LOG_ATTR_NAME) -> None
   log_files = []
   last_scan = 0.
   while not end_event.is_set():
+    # sunnypilot (Tundra fork): idle while the device keeps its data (openpilot/system/loggerd/uploads_gate.py)
+    if uploads_blocked():
+      end_event.wait(10)
+      continue
     try:
       curr_scan = time.monotonic()
       if curr_scan - last_scan > 10:
@@ -1047,6 +1064,10 @@ def stat_handler(end_event: threading.Event, stats_dir=None, is_sunnylink=False)
   last_scan = 0.0
 
   while not end_event.is_set():
+    # sunnypilot (Tundra fork): idle while the device keeps its data (openpilot/system/loggerd/uploads_gate.py)
+    if uploads_blocked():
+      end_event.wait(10)
+      continue
     curr_scan = time.monotonic()
     try:
       if curr_scan - last_scan > 10:

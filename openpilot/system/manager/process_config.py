@@ -7,6 +7,7 @@ from openpilot.cereal import custom
 from openpilot.common.params import Params
 from openpilot.common.hardware import PC, COMMA_HARDWARE
 from openpilot.system.manager.process import PythonProcess, NativeProcess, DaemonProcess
+from openpilot.system.loggerd.uploads_gate import uploads_blocked
 from openpilot.common.hardware.hw import Paths
 
 from openpilot.sunnypilot.mapd.mapd_manager import MAPD_PATH
@@ -84,7 +85,7 @@ def sunnylink_need_register_shim(started, params, CP: car.CarParams) -> bool:
 
 def use_sunnylink_uploader_shim(started, params, CP: car.CarParams) -> bool:
   """Shim for use_sunnylink_uploader to match the process manager signature."""
-  return use_sunnylink_uploader(params)
+  return use_sunnylink_uploader(params) and not uploads_blocked()
 
 def is_tinygrad_model(started, params, CP: car.CarParams) -> bool:
   """Check if the active model runner is tinygrad."""
@@ -98,6 +99,9 @@ def mapd_ready(started: bool, params: Params, CP: car.CarParams) -> bool:
   return bool(os.path.exists(Paths.mapd_root()))
 
 def uploader_ready(started: bool, params: Params, CP: car.CarParams) -> bool:
+  # sunnypilot (Tundra fork): never while the device keeps its data (openpilot/system/loggerd/uploads_gate.py)
+  if uploads_blocked():
+    return False
   if not params.get_bool("OnroadUploads"):
     return only_offroad(started, params, CP)
 
